@@ -8,7 +8,7 @@ type Match = Entity & { row: number };
 export interface Resolution {
   type: string;
   term: string;
-  status: "exact" | "similar" | "missing" | "narrow";
+  status: "exact" | "prefix" | "similar" | "missing" | "narrow";
   call: string;
   exactCall: string;
   candidateCall?: string;
@@ -62,6 +62,16 @@ function similarity(term: string, title: string) {
   return Number(short[i] === long[i + 1] && short[i + 1] === long[i] && short.slice(i + 2) === long.slice(i + 2));
 }
 
+function isNamePrefix(term: string, title: string) {
+  const prefix = term.normalize("NFKC").trim();
+  const name = title.normalize("NFKC").trim();
+  if (Array.from(prefix).length < 3 || !name.startsWith(prefix)) return false;
+  const rest = name.slice(prefix.length);
+  // Chinese names can continue without a space. Don't turn a partial model
+  // number or half an English word into a confirmed business object.
+  return /^[\s\p{P}]/u.test(rest) || (/\p{Script=Han}$/u.test(prefix) && /^\p{Script=Han}/u.test(rest));
+}
+
 function fragments(term: string) {
   const chunks = term.normalize("NFKC").match(/[\p{L}\p{N}]+/gu) ?? [];
   const grams = new Set<string>();
@@ -110,10 +120,18 @@ export async function resolveMention(session: Session, doc: Fields, term: string
   const found = await read({ any: grams.slice(0, 48).map(value => ({ property: title, op: "contains", value })) }, poolSize);
   const candidateCall = found.entry.id;
   if (found.nextCursor || found.total > poolSize) return { ...result("narrow", candidateCall), candidateCall };
-  const candidates = indexed(found.entry).map(entity => ({ entity, score: similarity(needle, normalized(entity.title)) }))
+  const rows = indexed(found.entry);
+  const sameName = rows.filter(entity => normalized(entity.title) === needle);
+  if (sameName.length) {
+    if (sameName.length > choiceLimit) return { ...result("narrow", candidateCall), candidateCall };
+    return { ...result("exact", candidateCall, sameName), candidateCall };
+  }
+  const candidates = rows.map(entity => ({ entity, score: similarity(needle, normalized(entity.title)) }))
     .filter(item => item.score > 0).sort((a, b) => b.score - a.score || a.entity.row - b.entity.row)
     .map(item => item.entity);
   if (candidates.length > choiceLimit) return { ...result("narrow", candidateCall), candidateCall };
+  if (candidates.length === 1 && isNamePrefix(term, candidates[0].title))
+    return { ...result("prefix", candidateCall, candidates), candidateCall };
   return { ...(candidates.length ? result("similar", candidateCall, candidates) : result("missing")), candidateCall };
 }
 

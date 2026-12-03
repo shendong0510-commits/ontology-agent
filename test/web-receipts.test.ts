@@ -13,7 +13,8 @@ function makeSession(calls: CallRecord[]) {
   return { profile: "demo", calls, asOf: "2026-12-02T06:00:00Z",
     catalog: [{ apiName: "Visit", displayName: "签到", primaryKey: "eventId", properties: [] }],
     definitions: [{ name: "fn_Timing", title: "偏差核实", outputSchema: { properties: { data: { properties: { rows: {
-      items: { properties: { stage: { title: "晚点环节" }, difference: { title: "签到相对预约的分钟差" } } },
+      items: { properties: { stage: { title: "晚点环节" }, difference: { title: "签到相对预约的分钟差" },
+        quantity: { title: "已清点数量，含待检件" }, status: { title: "清点状态" } } },
     } } } } } }],
   } as unknown as Session;
 }
@@ -57,6 +58,15 @@ test("the web conclusion leads a context row and every highlighted value belongs
   for (const h of [{ call: "c4", row: 0, fields: ["sourceRecords"] }, { call: "c5", row: 0, fields: ["primaryKey"] }])
     assert.ok(checkHighlights({ ...answer, highlights: [h] }, s.calls).length);
 });
+test("a confirmed state leads the quantity without making its qualifier look like a count", () => {
+  const s = makeSession([call("c2", "fn_Timing", [{ status: "已清点", quantity: "12.000", unit: "件" }])]);
+  const answer: WebSubmission = { mode: "records", sources: [{ call: "c2" }],
+    highlights: [{ call: "c2", row: 0, fields: ["status", "quantity", "unit"] }] };
+  const view = presentWeb(answer, s, "UTC");
+  assert.match(view.message, /^已清点，已清点数量 12 件（含待检件） \[c2\/0\]/u);
+  assert.deepEqual(view.evidence[0].fields.find(f => f.label === "已清点数量，含待检件"), { label: "已清点数量，含待检件", value: "12" });
+});
+
 test("an empty scoped query has a real call reference; candidates keep the submitted order", () => {
   const s = makeSession([call("c3", "search_objects", []), call("c4", "search_objects", [
     { objectType: "Visit", primaryKey: "A", title: "第一批" }, { objectType: "Visit", primaryKey: "B", title: "第二批" },

@@ -63,14 +63,21 @@ function display(key: string, v: unknown, tz: string) {
   return shown(v, tz);
 }
 
-function fact(label: string, value: string, unit: string, raw: unknown) {
+function fact(key: string, label: string, value: string, unit: string, raw: unknown) {
+  if (key === "status" && typeof raw === "string" && /^(已|未|待|正在)/u.test(raw)) return value;
   const delta = label.match(/^(.+)相对(.+)的分钟差$/u);
   if (delta && typeof raw === "number" && Number.isFinite(raw)) {
     if (raw === 0) return `${delta[1]}与${delta[2]}一致`;
     return `${delta[1]}比${delta[2]}${raw > 0 ? "晚" : "早"} ${Math.abs(raw)} 分钟`;
   }
-  if (typeof raw === "number" || unit || (typeof raw === "string" && /^\d{4}-\d\d-\d\dT/.test(raw)))
-    return `${label} ${value}${unit}`;
+  if (unit) {
+    // A qualifier belongs to the measure, not the number: “含退货 50 件”
+    // would make the total sound like a count of returns.
+    const qualified = label.match(/^(.+?)[，,]\s*((?:含|包含|包括|不含|不包括).+)$/u);
+    return qualified ? `${qualified[1]} ${value} ${unit}（${qualified[2]}）` : `${label} ${value} ${unit}`;
+  }
+  if (typeof raw === "number" || (typeof raw === "string" && /^\d{4}-\d\d-\d\dT/.test(raw)))
+    return `${label} ${value}`;
   return `${label}是${value}`;
 }
 
@@ -111,7 +118,7 @@ export function presentWeb(answer: WebSubmission, s: Session, tz: string, mentio
       const fields = keys.map(k => {
         const label = labels.get(k) ?? k, value = display(k, values[k], tz);
         const unit = /quantity|amount/i.test(k) && typeof values.unit === "string" && keys.includes("unit") ? values.unit : "";
-        rowFacts.set(k, fact(label, value, unit, values[k]));
+        rowFacts.set(k, fact(k, label, value, unit, values[k]));
         return { label, value };
       });
       facts.set(ref, rowFacts);

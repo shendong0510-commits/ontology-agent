@@ -62,6 +62,24 @@ test("names nominate real candidate rows, preserving their order and the histori
   assert.deepEqual(web.evidence.map(e => e.ref), ["c2/1", "c2/2"]);
 });
 
+test("display formatting and an unambiguous name prefix resolve to the scoped object", async () => {
+  const lookup = (...rows: CallRecord["rows"]) => fromPages({ rows: [] }, { rows }).session;
+  const normalized = await resolveMention(lookup(row("A", "园区A"), row("B", "园区A东门")), asset, "园区 Ａ");
+  assert.equal(normalized.status, "exact");
+  assert.deepEqual(normalized.candidates.map(c => c.key), ["A"]);
+  const prefix = await resolveMention(lookup(row("P", "冷却水泵总成")), asset, "冷却水泵");
+  assert.equal(prefix.status, "prefix");
+  assert.equal(prefix.call, "c2");
+  assert.deepEqual(prefix.candidates.map(c => [c.key, c.row]), [["P", 0]]);
+  const variants = await resolveMention(lookup(row("L", "冷却水泵左侧"), row("R", "冷却水泵右侧")), asset, "冷却水泵");
+  assert.equal(variants.status, "similar");
+  const duplicates = await resolveMention(lookup(row("A", "园区A"), row("B", "园区Ａ")), asset, "园区 A");
+  assert.deepEqual(duplicates.candidates.map(c => c.key), ["A", "B"]);
+  for (const [term, title] of [["水泵总成", "高压水泵总成"], ["温控X1", "温控X10"], ["Pump", "Pumpkin"]]) {
+    assert.equal((await resolveMention(lookup(row("P", title)), asset, term)).status, "similar");
+  }
+});
+
 test("one edit is still a suggestion, a broad or truncated pool must be narrowed", async () => {
   const single = await resolveMention(fromPages({ rows: [] }, { rows: [row("X1", "高压泵组")] }).session, asset, "高压泵祖");
   assert.equal(single.status, "similar");

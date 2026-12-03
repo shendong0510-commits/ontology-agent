@@ -2,9 +2,13 @@
 
 Ontology Agent 基于 Pi Agent Core，通过 Ontology Platform 的只读 MCP 查询业务对象、关系和函数。每条已核实的回答都带本轮查询的引用。打开网页里的引用，就能核对返回行，以及该行提供的来源系统和原始记录号。
 
-![真实问答页面。左侧回答提货签到比预约截止晚 32 分钟，右侧凭证显示 TMS_APP 的原始记录号、发生时间和入库时间。](docs/images/inbound-agent-evidence.jpg)
+> 工厂 A 上午要的车门线束，仓库收齐了吗？
 
-这次问答使用入厂物流的模拟测试档案。车门线束的提货预约在 07:20 截止，司机 07:52 签到。点开回答中的 `c4/0`，可以看到这条打卡记录在 07:53 入库。
+这批料要了 110 套。用配套的入厂物流示例问同一句话，上午 11 点只能查到仓库签了 55 套。下午 2 点再查，第二笔 55 套也有了。图中点开的是第二笔的凭证，仓库系统（WMS）记录的签收时间为 11:26，入库时间为 11:28。
+
+![Agent 回答车门线束已收齐，列出两次各 55 套的签收。右侧打开了第二次签收的 WMS 原始记录。](docs/images/inbound-agent-evidence.jpg)
+
+接着问“那车按时到厂了吗？”，Agent 沿着同一批料找到运输记录。约定最晚 10:00 到厂，车辆 10:06 签到。再往前看，最早记录到的晚点发生在供应商提货签到，比预约截止晚了 32 分钟。
 
 ## 开始使用
 
@@ -27,7 +31,7 @@ npm run check
 ```powershell
 $env:ONTOLOGY_MCP_ORIGIN = 'http://127.0.0.1:8026'
 $env:ONTOLOGY_MCP_PROFILE = 'inbound-test'
-node src/cli.ts ask "要货明细 RL-20261202-001 最早在哪一步晚点？" --as-of 2026-12-02T14:00:00+08:00 --time-zone Asia/Shanghai
+node src/cli.ts ask "工厂 A 上午要的车门线束，仓库收齐了吗？" --as-of 2026-12-02T11:00:00+08:00 --time-zone Asia/Shanghai
 ```
 
 使用 `chat` 可以连续追问。在线命令行每轮把回答写入 `answer.txt`，把工具调用和返回行写入 `trace.json`。默认位置在系统临时目录，也可用 `ONTOLOGY_AGENT_RUNS_DIR` 指向独立的测试目录。[命令行与运行记录](docs/cli.md#对已发布的本体提问)
