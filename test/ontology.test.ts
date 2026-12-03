@@ -1,0 +1,278 @@
+import assert from "node:assert/strict";
+import test, { type TestContext } from "node:test";
+import { McpTimeoutError } from "@earendil-works/pi-mcp";
+import { openOntology } from "../src/ontology.ts";
+
+async function mockOntology(t: TestContext, discovery = false, scopedCatalog = false) {
+  const token = "consumer-fixture-credential";
+  const time = "2030-07-01T11:00:00.000Z";
+  const dataTime = { objectType: "Snapshot", property: "observedAt" };
+  const settings = {
+    ONTOLOGY_MCP_ORIGIN: "http://example.invalid:10000/",
+    ONTOLOGY_MCP_PROFILE: "sample-profile",
+    ONTOLOGY_CONSUMER_TOKEN: token,
+  };
+  for (const [key, value] of Object.entries(settings)) {
+    const old = process.env[key];
+    process.env[key] = value;
+    t.after(() => {
+      if (old === undefined) delete process.env[key];
+      else process.env[key] = old;
+    });
+  }
+  const inputs: unknown[] = [];
+  const rawObject = {
+    objectType: "Sample",
+    primaryKey: "EX-1",
+    title: "Example",
+    properties: { code: "EX-1" },
+    readContext: { version: 1 },
+    sourceState: { status: "ready" },
+  };
+  const tools = ["search_objects", "get_object", "fn_Calculate", "fn_Hidden", "describe_ontology"].map(name => ({
+    name, annotations: { readOnlyHint: true },
+    inputSchema: { type: "object", properties: name.startsWith("fn_") ? {
+      asOf: { type: "string" }, ...(discovery && { columns: { type: "array", items: { type: "string" } } }),
+    } : {} },
+    ...(discovery && { outputSchema: { type: "object", properties: { data: { properties: { nextCursor: { type: "string" } } } } } }),
+  }));
+  let busyOnce = 0;
+  t.mock.method(globalThis, "fetch", async (url: URL, init: RequestInit) => {
+    assert.equal(String(url), "http://example.invalid:10000/mcp/consume");
+    const headers = new Headers(init.headers);
+    assert.equal(headers.get("authorization"), `Bearer ${token}`);
+    assert.equal(headers.get("x-profile-id"), "sample-profile");
+    if (init.method === "DELETE") return new Response(null, { status: 204 });
+    const { method, id, params } = JSON.parse(String(init.body));
+    const respond = (result: unknown) => Response.json({ jsonrpc: "2.0", id, result });
+    if (method === "initialize") return Response.json({
+      jsonrpc: "2.0", id, result: {
+        protocolVersion: "2025-11-25", serverInfo: { name: "mock", version: "1" }, capabilities: { tools: {} },
+      },
+    }, { headers: { "Mcp-Session-Id": "mock-session" } });
+    assert.equal(headers.get("mcp-session-id"), "mock-session");
+    if (method === "notifications/initialized") return new Response(null, { status: 202 });
+    if (method === "tools/list") return respond({ tools });
+    assert.equal(method, "tools/call");
+    inputs.push(params);
+    if (params.arguments.offline) throw new TypeError("fetch failed");
+    if (params.arguments.timeout) throw new McpTimeoutError(500);
+    if (params.arguments.auth) return respond({
+      isError: true,
+      structuredContent: { error: { code: "TOKEN_INVALID", recovery: { retryable: false } } },
+    });
+    const pages: Record<string, unknown> = {
+      search_objects: params.arguments.objectType === "Sample"
+        ? { items: [rawObject], total: 2, nextCursor: "object-page-2" }
+        : { items: [{ properties: { [dataTime.property]: time } }], total: 1, nextCursor: null },
+      get_object: rawObject,
+      describe_ontology: { items: [{ kind: "objectType", apiName: "Sample",
+        ...(scopedCatalog && { properties: ["code", "sourceSystem", "sourceRecordId", "ingestedAt"].map(apiName => ({ apiName })) }),
+      }], total: 1 },
+    };
+    const data = pages[params.name] ?? { rows: [{ quantity: "7", ...(discovery && !params.arguments.columns && { voucher: "V1" }) }], total: 1, nextCursor: "page-2" };
+    const busy = params.arguments.busy;
+    if (params.arguments.fail || busy === "always" || (busy === "once" && busyOnce++ === 0)) {
+      const code = params.arguments.fail ? "TEST_ERROR" : "DATABASE_BUSY";
+      return respond({
+        isError: true,
+        content: [{ type: "text", text: token }],
+        structuredContent: { error: { code, recovery: { retryable: !params.arguments.fail } } },
+      });
+    }
+    const readContext = {
+      profileId: settings.ONTOLOGY_MCP_PROFILE, ontologyVersion: 1,
+      scopeFingerprint: params.name === "describe_ontology" && !scopedCatalog ? undefined
+        : params.arguments.changedScope ? "changed" : "reader",
+    };
+    return respond({ content: [{ type: "text", text: "raw" }], structuredContent: { data, readContext } });
+  });
+
+  const summaries: string[] = [];
+  const fatalErrors: string[] = [];
+  const ontology = await openOntology(discovery ? "discover" : ["search_objects", "get_object", "fn_Calculate"], discovery ? { asOf: time } : dataTime, (_, timing, summary) => {
+    summaries.push(summary);
+    if (timing.fatal && timing.error) fatalErrors.push(timing.error);
+  });
+  return { ontology, inputs, summaries, fatalErrors, rawObject, time, token, dataTime };
+}
+
+test("a scoped catalog starts a conversation without sampling a business object", async t => {
+  const { ontology, inputs } = await mockOntology(t, true, true);
+  try {
+    assert.equal(ontology.readContext?.scopeFingerprint, "reader");
+    assert.equal(inputs.length, 1);
+    assert.deepEqual(ontology.calls.map(c => c.tool), ["describe_ontology"]);
+    await assert.rejects(ontology.lookup("search_objects", { objectType: "Sample", changedScope: true }), /消费范围已改变/);
+  } finally {
+    await ontology.close();
+  }
+});
+
+test("a presentation field choice cannot remove a source voucher from the platform receipt", async t => {
+  const { ontology, inputs, time } = await mockOntology(t, true);
+  try {
+    const calculate = ontology.tools.find((tool) => tool.name === "fn_Calculate")!;
+    const schema = calculate.parameters as { properties: Record<string, unknown> };
+    assert.equal(Object.hasOwn(schema.properties, "columns"), false);
+    await calculate.execute("check", calculate.prepareArguments!({ columns: ["quantity"] }));
+    assert.deepEqual(inputs.at(-1), { name: "fn_Calculate", arguments: { asOf: time } });
+    assert.deepEqual(ontology.calls.at(-1)?.rows, [{ quantity: "7", voucher: "V1" }]);
+  } finally {
+    await ontology.close();
+  }
+});
+
+test("a projected object lookup carries only the original-record fields published for its type", async t => {
+  const { ontology, inputs } = await mockOntology(t, true, true);
+  try {
+    await ontology.lookup("search_objects", { objectType: "Sample", query: { select: ["code", "sourceSystem"] } });
+    assert.deepEqual(inputs.at(-1), { name: "search_objects", arguments: {
+      objectType: "Sample", query: { select: ["code", "sourceSystem", "sourceRecordId", "ingestedAt"] },
+    } });
+    await ontology.lookup("search_objects", { objectType: "Other", query: { select: ["code"] } });
+    assert.deepEqual(inputs.at(-1), { name: "search_objects", arguments: { objectType: "Other", query: { select: ["code"] } } });
+  } finally { await ontology.close(); }
+});
+
+test("raw detail ingested after a historical cutoff never enters the model response or a receipt", async t => {
+  const { ontology, rawObject } = await mockOntology(t, true);
+  try {
+    Object.assign(rawObject.properties, { ingestedAt: "2030-07-01T11:01:00.000Z", note: "future-detail" });
+    const detail = ontology.tools.find(tool => tool.name === "get_object")!;
+    const response = await detail.execute("q", { objectType: "Sample", primaryKey: "EX-1" });
+    assert.doesNotMatch(JSON.stringify(response.content), /future-detail/);
+    assert.match(ontology.calls.at(-1)?.error ?? "", /业务时点/);
+    assert.deepEqual(ontology.calls.at(-1)?.rows, []);
+  } finally { await ontology.close(); }
+});
+
+test("MCP snapshot, projection, trace and duplicate protection work without a server", async t => {
+  const { ontology, inputs, summaries, rawObject, time, token, dataTime } = await mockOntology(t);
+  try {
+    assert.equal(ontology.asOf, time);
+    assert.deepEqual(inputs[0], {
+      name: "search_objects",
+      arguments: { objectType: dataTime.objectType, query: { pageSize: 2, select: [dataTime.property] } },
+    });
+    assert.deepEqual(ontology.tools.map(tool => tool.name), ["search_objects", "get_object", "fn_Calculate"]);
+    const get = ontology.tools[1];
+    const result = await get.execute("get", { objectType: "Sample", primaryKey: "EX-1" });
+    assert.deepEqual(result.details, { call: "c2" });
+    assert.deepEqual(JSON.parse(result.content[0].type === "text" ? result.content[0].text : ""), {
+      call: "c2", rows: [{ row: 0, objectType: "Sample", primaryKey: "EX-1", title: "Example", properties: { code: "EX-1" } }],
+    });
+    assert.deepEqual(ontology.calls[1].rows, [rawObject]);
+
+    const calculate = ontology.tools[2];
+    const prepared = calculate.prepareArguments!({ nested: { a: 1, b: 2 } });
+    await calculate.execute("calculate", prepared);
+    assert.deepEqual(ontology.calls[2].arguments, { nested: { a: 1, b: 2 }, asOf: time });
+    assert.deepEqual(JSON.parse(summaries[2]), { call: "c3", rows: [{ row: 0, quantity: "7" }], total: 1, nextCursor: "page-2" });
+    await assert.rejects(calculate.execute("again", calculate.prepareArguments!({ asOf: time, nested: { b: 2, a: 1 } })), /重复调用.*c3/);
+    assert.equal(inputs.length, 3);
+
+    const failed = await calculate.execute("error", calculate.prepareArguments!({ fail: true }));
+    assert.equal(failed.isError, true);
+    assert.deepEqual(JSON.parse(summaries[3]), { call: "c4", error: "TEST_ERROR" });
+    assert.deepEqual(ontology.calls[3].rows, []);
+    await assert.rejects(calculate.execute("same error", calculate.prepareArguments!({ fail: true })), /c4.*TEST_ERROR/);
+    assert.equal(inputs.length, 4);
+    assert.equal(JSON.stringify({ summaries, calls: ontology.calls }).includes(token), false);
+  } finally {
+    await ontology.close();
+  }
+});
+
+test("Internal lookup keeps full evidence and paging while direct tools still reject duplicates", async t => {
+  const { ontology, inputs, summaries, rawObject } = await mockOntology(t);
+  try {
+    const catalog = await ontology.lookup("describe_ontology", {});
+    assert.deepEqual(catalog.entry.rows, [{ kind: "objectType", apiName: "Sample" }]);
+    const query = { pageSize: 2 };
+    const first = await ontology.lookup("search_objects", { objectType: "Sample", query });
+    assert.deepEqual(first.entry.rows, [rawObject]);
+    assert.equal(first.entry.id, "c3");
+    assert.equal(first.total, 2);
+    assert.equal(first.nextCursor, "object-page-2");
+    assert.equal(await ontology.lookup("search_objects", { query, objectType: "Sample" }), first);
+    assert.equal(ontology.tools.some(tool => tool.name === "describe_ontology"), false);
+    const args = { objectType: "Sample", query: { pageSize: 1 } };
+    const search = await ontology.lookup("search_objects", args);
+    await assert.rejects(ontology.tools[0].execute("again", args), new RegExp(`重复调用.*${search.entry.id}`));
+    const abort = AbortSignal.abort();
+    await assert.rejects(ontology.lookup("search_objects", args, abort), { name: "AbortError" });
+    assert.equal(inputs.length, 4);
+    assert.equal(summaries.length, 4);
+    assert.equal(ontology.calls.length, 4);
+  } finally {
+    await ontology.close();
+  }
+});
+
+test("Internal object lookup invalidates the session after an observed scope change", async t => {
+  const { ontology, inputs } = await mockOntology(t);
+  try {
+    const args = { objectType: "Sample" };
+    await ontology.lookup("search_objects", args);
+    await assert.rejects(ontology.lookup("search_objects", { ...args, changedScope: true }), /权限发生变化/);
+    await assert.rejects(ontology.lookup("search_objects", args), /权限发生变化/);
+    assert.equal(inputs.length, 3);
+  } finally {
+    await ontology.close();
+  }
+});
+
+test("An explicit transport timeout permits one retry", async t => {
+  const { ontology, inputs, fatalErrors } = await mockOntology(t);
+  try {
+    const calculate = ontology.tools[2];
+    const args = calculate.prepareArguments!({ timeout: true });
+    assert.equal((await calculate.execute("first", args)).isError, true);
+    assert.equal((await calculate.execute("retry", args)).isError, true);
+    await assert.rejects(calculate.execute("third", args), /已尝试两次/);
+    assert.equal(inputs.length, 3);
+    assert.deepEqual(fatalErrors, []);
+  } finally {
+    await ontology.close();
+  }
+});
+
+for (const [name, error] of [["offline", "MCP 连接或响应异常"], ["auth", "TOKEN_INVALID"]]) {
+  test(`MCP ${name} stops later calls in the session`, async t => {
+    const { ontology, inputs, fatalErrors } = await mockOntology(t);
+    try {
+      const calculate = ontology.tools[2];
+      assert.equal((await calculate.execute("failure", { [name]: true })).isError, true);
+      await assert.rejects(calculate.execute("later", { changed: true }), new RegExp(error));
+      assert.equal(inputs.length, 2);
+      assert.deepEqual(fatalErrors, [error]);
+    } finally {
+      await ontology.close();
+    }
+  });
+}
+
+test("MCP DATABASE_BUSY allows one retry and keeps both attempts in the trace", async t => {
+  const { ontology, inputs, summaries } = await mockOntology(t);
+  try {
+    const calculate = ontology.tools[2];
+    const execute = (busy: string) => calculate.execute(busy, calculate.prepareArguments!({ busy }));
+
+    assert.equal((await execute("once")).isError, true);
+    assert.deepEqual(JSON.parse(summaries[1]), { call: "c2", error: "DATABASE_BUSY" });
+    assert.equal((await execute("once")).isError, false);
+    assert.deepEqual(ontology.calls[1].rows, []);
+    assert.deepEqual(ontology.calls[2].rows, [{ quantity: "7" }]);
+    assert.deepEqual(inputs[1], inputs[2]);
+    await assert.rejects(execute("once"), /重复调用.*c3/);
+
+    assert.equal((await execute("always")).isError, true);
+    assert.equal((await execute("always")).isError, true);
+    await assert.rejects(execute("always"), /已尝试两次/);
+    assert.equal(inputs.length, 5);
+    assert.deepEqual(ontology.calls.slice(3).map(call => [call.id, call.rows]), [["c4", []], ["c5", []]]);
+  } finally {
+    await ontology.close();
+  }
+});

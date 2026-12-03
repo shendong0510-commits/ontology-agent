@@ -1,0 +1,282 @@
+import type { AgentTool } from "@earendil-works/pi-agent-core";
+import {
+  McpClient, McpError, McpHttpError, McpTimeoutError, StreamableHttpTransport,
+  normalizeMcpInputSchema,
+} from "@earendil-works/pi-mcp";
+
+type Fields = Record<string, unknown>;
+
+export interface CallRecord {
+  id: string; tool: string; arguments: Fields; rows: Fields[];
+  readContext?: Fields; implementation?: Fields; requestId?: string; total?: number;
+  nextCursor?: string; error?: string;
+  setup?: "catalog" | "scope";
+}
+
+export interface DataTime { objectType: string; property: string }
+export type CallListener = (call: CallRecord, timing: CallTiming, summary: string) => void;
+
+type CallTiming = { elapsedMs: number; error?: string; fatal?: boolean };
+type LookupName = "describe_ontology" | "search_objects";
+const authCodes = new Set(["TOKEN_INVALID", "OPERATION_FORBIDDEN", "MCP_ROLE_FORBIDDEN", "MCP_ORIGIN_INVALID"]);
+
+const record = (value: unknown): Fields | undefined =>
+  value !== null && typeof value === "object" && !Array.isArray(value) ? value as Fields : undefined;
+
+function canonical(value: unknown): string {
+  return JSON.stringify(value, (_, field: unknown) => {
+    const object = record(field);
+    return object ? Object.fromEntries(Object.keys(object).sort().map(key => [key, object[key]])) : field;
+  });
+}
+
+function rowsOf(name: string, data: Fields): Fields[] | undefined {
+  if (["get_object", "get_type", "get_saved_object_set"].includes(name)) return [data];
+  if (name.startsWith("fn_") || name === "run_function") {
+    if (!Array.isArray(data.rows)) {
+      if (!Object.hasOwn(data, "result")) return;
+      const value = data.result;
+      return Array.isArray(value) ? value.map(item => record(item) ?? { value: item }) : [record(value) ?? { value }];
+    }
+    return data.rows.every(record) ? data.rows as Fields[] : undefined;
+  }
+  const rows = name === "aggregate_objects" ? data.groups : data.items;
+  return Array.isArray(rows) && rows.every(record) ? rows : undefined;
+}
+
+function modelRow(name: string, data: Fields, row: number): Fields {
+  if (name.startsWith("fn_") || ["run_function", "aggregate_objects", "list_saved_object_sets", "get_saved_object_set"].includes(name)) return { ...data, row };
+  if (name === "describe_ontology" || name === "get_type") {
+    const doc = record(data.definition ?? data.type) ?? data;
+    const properties = Array.isArray(doc.properties) ? doc.properties.map(p => {
+      const d = record(p); return d && [d.apiName, d.displayName, record(d.dataType)?.base,
+        ...(Array.isArray(d.aliases) && d.aliases.length ? [d.aliases] : [])];
+    }) : undefined;
+    return { row, kind: doc.kind, apiName: doc.apiName, displayName: doc.displayName, primaryKey: doc.primaryKey,
+      titleProperty: doc.titleProperty, ...(name === "get_type" && { properties, description: doc.description, aliases: doc.aliases }), ...(typeof doc.source === "string" && { source: doc.source, target: doc.target,
+        sourceToTarget: doc.sourceToTarget, targetToSource: doc.targetToSource }) };
+  }
+  const { objectType, primaryKey, title, properties } = data;
+  return { row, objectType, primaryKey, title, properties };
+}
+
+function transportError(error: unknown): string {
+  if (error instanceof McpHttpError) return `MCP HTTP ${error.status}`;
+  if (error instanceof McpError) return `MCP JSON-RPC ${error.code}`;
+  if (error instanceof McpTimeoutError) return "MCP 请求超时";
+  return "MCP 连接或响应异常";
+}
+
+export async function openOntology(allowedTools: readonly string[] | "discover", dataTime: DataTime | { asOf?: string }, onCall?: CallListener) {
+  const {
+    ONTOLOGY_MCP_ORIGIN: origin, ONTOLOGY_MCP_PROFILE: profile, ONTOLOGY_CONSUMER_TOKEN: token,
+  } = process.env;
+  if (!origin || !profile || !token) throw new Error("请设置 MCP 地址、档案和消费令牌的环境变量。");
+  const redact = (text: string) => text.replaceAll(token, "[已遮盖]");
+  const client = new McpClient({ name: "ontology-agent", version: "0.1.0", requestTimeoutMs: 15_000 });
+  const calls: CallRecord[] = [];
+  let infrastructureFailure: string | undefined;
+  let baseline: Fields | undefined;
+  const dynamic = allowedTools === "discover";
+  const sourceFields = new Map<string, string[]>();
+
+  const request = async (entry: CallRecord, signal?: AbortSignal) => {
+    const { tool: name, arguments: args, id } = entry;
+    const start = performance.now();
+    let envelope: Fields | undefined;
+    let error: string | undefined;
+    let retryable = false;
+    try {
+      const result = await client.callTool(name, args, { signal });
+      envelope = record(result.structuredContent);
+      if (result.isError || envelope?.error) {
+        const problem = record(envelope?.error);
+        const code = problem?.code;
+        const note = problem?.message;
+        const message = typeof note === "string" && note ? `：${redact(note).slice(0, 200)}` : "";
+        error = typeof code === "string" && /^[A-Z][A-Z0-9_]{0,63}$/.test(code)
+          ? redact(code + message) : "MCP 工具返回错误";
+        if (typeof code === "string" && authCodes.has(code)) infrastructureFailure = error;
+        retryable = !infrastructureFailure && record(problem?.recovery)?.retryable === true;
+      } else {
+        const raw = record(envelope?.data);
+        const rows = raw && rowsOf(name, raw);
+        if (dynamic && "asOf" in dataTime && dataTime.asOf && rows?.some(row => {
+          const ingested = record(row.properties)?.ingestedAt;
+          return typeof ingested === "string" && Date.parse(ingested) > Date.parse(dataTime.asOf!);
+        })) error = "此页含业务时点之后入库的记录。请用 query_ontology 按截止时间读取。";
+        else if (rows && !JSON.stringify(envelope).includes(token)) entry.rows = rows;
+        else error = "MCP 工具结果格式无效或含凭证";
+      }
+    } catch (cause) {
+      error = transportError(cause);
+      retryable = cause instanceof McpTimeoutError;
+      if (!retryable && !signal?.aborted && !(cause instanceof McpError)) infrastructureFailure = error;
+    }
+    const data = error ? undefined : record(envelope?.data);
+    const nextCursor = typeof data?.nextCursor === "string" ? data.nextCursor : undefined;
+    const context = data && record(data.readContext ?? envelope?.readContext);
+    if (context) entry.readContext = context;
+    if (data && record(data.implementation)) entry.implementation = record(data.implementation);
+    if (typeof envelope?.requestId === "string") entry.requestId = envelope.requestId;
+    if (typeof data?.total === "number") entry.total = data.total;
+    if (nextCursor) entry.nextCursor = nextCursor;
+    if (dynamic && baseline && context && ["profileId", "ontologyVersion", "scopeFingerprint"].some(
+      key => baseline![key] !== undefined && context[key] !== undefined && baseline![key] !== context[key])) {
+      infrastructureFailure = error = "本体版本或消费范围已改变，请重新查询。";
+      entry.rows = [];
+    }
+    if (dynamic && baseline && !error && typeof context?.scopeFingerprint === "string") {
+      baseline.scopeFingerprint ??= context.scopeFingerprint;
+    }
+    if (error) entry.error = error;
+    const summary = redact(JSON.stringify(error ? { call: id, error } : {
+      call: id,
+      rows: !dynamic && name === "describe_ontology" ? [] : (dynamic ? entry.rows.slice(0, 24) : entry.rows).map((row, index) => modelRow(name, row, index)),
+      ...(dynamic && entry.rows.length > 24 && { displayed: 24, receiptRows: entry.rows.length }),
+      total: data?.total, nextCursor,
+    }));
+    onCall?.(entry, { elapsedMs: performance.now() - start, error, fatal: !!infrastructureFailure }, summary);
+    return {
+      entry, error, retryable, nextCursor,
+      readContext: data && record(data.readContext ?? envelope?.readContext),
+      total: typeof data?.total === "number" ? data.total : entry.rows.length,
+      result: { content: [{ type: "text" as const, text: summary }], details: { call: id }, isError: !!error },
+    };
+  };
+
+  type Attempt = { id: string; count: number; response?: Awaited<ReturnType<typeof request>> };
+  const attempts = new Map<string, Attempt>();
+  const call = async (name: string, args: Fields, signal?: AbortSignal, reuse = false) => {
+    if (infrastructureFailure) throw new Error(infrastructureFailure);
+    signal?.throwIfAborted();
+    const query = name === "search_objects" ? record(args.query) : undefined;
+    const provenance = sourceFields.get(String(args.objectType));
+    if (provenance && Array.isArray(query?.select) && query.select.length) {
+      // Projected reads still need their voucher when the user opens a row citation.
+      const select = [...new Set([...query.select, ...provenance])];
+      if (select.length <= 200) args = { ...args, query: { ...query, select } };
+    }
+    const key = canonical([name, args]);
+    if (key.includes(token)) throw new Error("工具参数含凭证，请改用业务字段。");
+    const previous = attempts.get(key);
+    if (previous) {
+      const { id, response, count } = previous;
+      if (!response) throw new Error(`调用 ${id} 尚未返回。`);
+      if (!response.error && reuse) return response;
+      if (!response.error) throw new Error(`重复调用已拦截，请查看 ${id} 的结果。`);
+      if (!response.retryable) throw new Error(`调用 ${id} 失败，原参数不可重试。请按报错修正：${response.error}`);
+      if (count >= 2) throw new Error("同一工具和参数已尝试两次。");
+    }
+    const entry: CallRecord = { id: `c${calls.length + 1}`, tool: name, arguments: args, rows: [] };
+    const attempt: Attempt = { id: entry.id, count: (previous?.count ?? 0) + 1 };
+    attempts.set(key, attempt);
+    calls.push(entry);
+    attempt.response = await request(entry, signal);
+    return attempt.response;
+  };
+
+  const discover = async () => {
+    await client.connect(new StreamableHttpTransport({
+      url: new URL("/mcp/consume", origin),
+      headers: { Authorization: `Bearer ${token}`, "X-Profile-Id": profile },
+      openGetStream: false,
+    }));
+    return client.listTools();
+  };
+  try {
+    const available = await discover().catch(cause => { throw new Error(transportError(cause)); });
+    if (canonical(available).includes(token)) throw new Error("MCP 工具定义含凭证。");
+    function readable(name: string) {
+      const definition = available.find(tool => tool.name === name);
+      if (!definition) throw new Error(`MCP 未提供工具 ${redact(name)}。`);
+      if (definition.annotations?.readOnlyHint === false) throw new Error(`工具 ${redact(name)} 需要写权限。`);
+      return definition;
+    }
+    const definitions = dynamic ? available.filter(t => t.annotations?.readOnlyHint === true) : [...new Set(allowedTools)].map(readable);
+    let asOf: string;
+    let catalog: Fields[] = [];
+    if ("objectType" in dataTime) {
+      const { objectType, property } = dataTime;
+      const read = await call("search_objects", { objectType, query: { pageSize: 2, select: [property] } });
+      const value = record(read.entry.rows[0]?.properties)?.[property];
+      if (read.error) throw new Error(`读取数据时刻失败（${read.error}）。`);
+      if (read.entry.rows.length !== 1 || typeof value !== "string" || !Number.isFinite(Date.parse(value))) {
+        throw new Error("数据时刻查询应返回唯一有效的时刻。");
+      }
+      asOf = value;
+      baseline = read.readContext;
+    } else {
+      const read = await call("describe_ontology", { kind: "objectType", pageSize: 32 });
+      if (read.error || !read.readContext || !Number.isInteger(read.readContext.ontologyVersion)) throw new Error(read.error ?? "本体目录缺少版本。");
+      read.entry.setup = "catalog";
+      catalog = [...read.entry.rows];
+      baseline = { ...read.readContext };
+      let cursor = read.nextCursor;
+      while (cursor) {
+        const page = await call("describe_ontology", { kind: "objectType", pageSize: 32, cursor });
+        if (page.error) throw new Error(page.error);
+        page.entry.setup = "catalog";
+        catalog.push(...page.entry.rows);
+        cursor = page.nextCursor;
+      }
+      asOf = dataTime.asOf ?? (typeof baseline.asOf === "string" ? baseline.asOf : "");
+      const first = catalog[0];
+      // Older platforms report the scope fingerprint only on instance reads.
+      if (first && !baseline.scopeFingerprint && definitions.some(def => def.name === "search_objects")) {
+        const probe = await call("search_objects", {
+          objectType: first.apiName, query: { select: [first.primaryKey], pageSize: 1 },
+        });
+        if (probe.error) throw new Error(probe.error);
+        probe.entry.setup = "scope";
+      }
+      if (asOf && (!/(Z|[+-]\d{2}:\d{2})$/.test(asOf) || !Number.isFinite(Date.parse(asOf)))) throw new Error("业务时点须包含日期、时间和时区。");
+    }
+    if (dynamic) for (const doc of catalog) {
+      if (!Array.isArray(doc.properties)) continue;
+      const visible = new Set(doc.properties.map(p => p.apiName));
+      if (visible.has("sourceSystem") && visible.has("sourceRecordId"))
+        sourceFields.set(String(doc.apiName), ["sourceSystem", "sourceRecordId", "ingestedAt", "occurredAt", "receivedAt", "readyAt"].filter(k => visible.has(k)));
+    }
+    const readContext = baseline;
+    const tools: AgentTool[] = definitions.map(({ name, title, description, inputSchema, outputSchema }) => {
+      const properties = record(inputSchema.properties);
+      const output = record(record(record(outputSchema?.properties)?.data)?.properties);
+      const fullReceipt = dynamic && name.startsWith("fn_") && properties?.columns !== undefined && output?.nextCursor !== undefined;
+      const agentProperties = { ...properties };
+      if (fullReceipt) delete agentProperties.columns;
+      const grouped = record(record(properties?.parameters)?.properties)?.asOf !== undefined;
+      const hasTime = name.startsWith("fn_") && (grouped || properties?.asOf !== undefined);
+      return {
+        name, label: title ?? name,
+        description: description ?? title ?? name,
+        parameters: normalizeMcpInputSchema(fullReceipt ? { ...inputSchema, properties: agentProperties } : inputSchema),
+        prepareArguments(value) {
+          const args = { ...record(value) };
+          if (fullReceipt) delete args.columns;
+          if (!hasTime || !asOf) return args;
+          const inputs = grouped ? record(args.parameters) ?? {} : args;
+          const withTime = { ...inputs, asOf: inputs.asOf ?? asOf };
+          return grouped ? { ...args, parameters: withTime } : withTime;
+        },
+        async execute(_id, input, signal) { return (await call(name, input as Fields, signal)).result; },
+      };
+    });
+    async function lookup(name: LookupName, args: Fields, signal?: AbortSignal) {
+      readable(name);
+      const result = await call(name, args, signal, true);
+      if (result.error) throw new Error(result.error);
+      const keys = ["profileId", "ontologyVersion", ...(name === "describe_ontology" ? [] : ["scopeFingerprint"])];
+      if (readContext && keys.some(key => readContext[key] !== result.readContext?.[key])) {
+        infrastructureFailure = "定位期间档案版本或权限发生变化，请重新查询。";
+        throw new Error(infrastructureFailure);
+      }
+      return result;
+    }
+    return { tools, calls, asOf, lookup, redact, catalog, definitions, readContext,
+      failure: () => infrastructureFailure, profile, close: () => client.close() };
+  } catch (error) {
+    await client.close();
+    throw error;
+  }
+}
