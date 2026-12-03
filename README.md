@@ -1,6 +1,6 @@
 # Ontology Agent
 
-Ontology Agent 基于 Pi Agent Core，通过 Ontology Platform 的只读 MCP 查询业务对象、关系和函数。每条已核实的回答都带本轮查询的引用。打开网页里的引用，就能核对返回行，以及该行提供的来源系统和原始记录号。
+Ontology Agent 基于 Pi Agent Core，通过 [Ontology Platform](https://github.com/shendong0510-commits/ontology-platform) 的只读 MCP 查询业务对象、关系和函数。每条已核实的回答都带本轮查询的引用。打开网页里的引用，就能核对返回行，以及该行提供的来源系统和原始记录号。
 
 > 工厂 A 上午要的车门线束，仓库收齐了吗？
 
@@ -61,7 +61,7 @@ node src/cli.ts models
 
 ## 反馈与联系
 
-欢迎在本仓库的 GitHub Issues 提交问题和功能建议。项目交流可邮件联系作者 [shendong020510@163.com](mailto:shendong020510@163.com)。
+欢迎在本仓库的 [GitHub Issues](https://github.com/shendong0510-commits/ontology-agent/issues) 提交问题和功能建议。项目交流可邮件联系作者 [shendong020510@163.com](mailto:shendong020510@163.com)。
 
 ## 许可证
 
