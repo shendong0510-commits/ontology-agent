@@ -2,6 +2,10 @@
 
 Ontology Agent 基于 Pi Agent Core，通过 Ontology Platform 的只读 MCP 查询业务对象、关系和函数。每条已核实的回答都带本轮查询的引用。打开网页里的引用，就能核对返回行，以及该行提供的来源系统和原始记录号。
 
+![真实问答页面。左侧回答提货签到比预约截止晚 32 分钟，右侧凭证显示 TMS_APP 的原始记录号、发生时间和入库时间。](docs/images/inbound-agent-evidence.jpg)
+
+这次问答使用入厂物流的模拟测试档案。车门线束的提货预约在 07:20 截止，司机 07:52 签到。点开回答中的 `c4/0`，可以看到这条打卡记录在 07:53 入库。
+
 ## 开始使用
 
 需要 Node.js 24。在仓库根目录安装依赖，查看命令行入口，然后运行本地测试。
@@ -27,6 +31,12 @@ node src/cli.ts ask "要货明细 RL-20261202-001 最早在哪一步晚点？" -
 ```
 
 使用 `chat` 可以连续追问。在线命令行每轮把回答写入 `answer.txt`，把工具调用和返回行写入 `trace.json`。默认位置在系统临时目录，也可用 `ONTOLOGY_AGENT_RUNS_DIR` 指向独立的测试目录。[命令行与运行记录](docs/cli.md#对已发布的本体提问)
+
+### Agent 从哪里取数
+
+网页和数据查询服务由 Ontology Platform 提供。Agent 从只读 MCP 获取当前身份可用的工具，定位业务对象，按需查询关系或调用函数，再依据返回行核验回答里的引用。[从问句到原始凭证](docs/architecture.md)
+
+![平台用 SQLite 保存本体定义和版本，用 DuckDB 读取业务数据。Agent 经过平台的只读 MCP 查询对象、关系和函数，并核验凭证。](docs/images/platform-agent-overview.webp)
 
 ## 选择模型
 
