@@ -7,9 +7,16 @@ import {
 type Fields = Record<string, unknown>;
 
 export interface CallRecord {
-  id: string; tool: string; arguments: Fields; rows: Fields[];
-  readContext?: Fields; implementation?: Fields; requestId?: string; total?: number;
-  nextCursor?: string; error?: string;
+  id: string;
+  tool: string;
+  arguments: Fields;
+  rows: Fields[];
+  readContext?: Fields;
+  implementation?: Fields;
+  requestId?: string;
+  total?: number;
+  nextCursor?: string;
+  error?: string;
   setup?: "catalog" | "scope";
 }
 
@@ -45,16 +52,40 @@ function rowsOf(name: string, data: Fields): Fields[] | undefined {
 }
 
 function modelRow(name: string, data: Fields, row: number): Fields {
-  if (name.startsWith("fn_") || ["run_function", "aggregate_objects", "list_saved_object_sets", "get_saved_object_set"].includes(name)) return { ...data, row };
+  if (name.startsWith("fn_") || ["run_function", "aggregate_objects", "list_saved_object_sets", "get_saved_object_set"].includes(name)) {
+    return { ...data, row };
+  }
   if (name === "describe_ontology" || name === "get_type") {
-    const doc = record(data.definition ?? data.type) ?? data;
-    const properties = Array.isArray(doc.properties) ? doc.properties.map(p => {
-      const d = record(p); return d && [d.apiName, d.displayName, record(d.dataType)?.base,
-        ...(Array.isArray(d.aliases) && d.aliases.length ? [d.aliases] : [])];
-    }) : undefined;
-    return { row, kind: doc.kind, apiName: doc.apiName, displayName: doc.displayName, primaryKey: doc.primaryKey,
-      titleProperty: doc.titleProperty, ...(name === "get_type" && { properties, description: doc.description, aliases: doc.aliases }), ...(typeof doc.source === "string" && { source: doc.source, target: doc.target,
-        sourceToTarget: doc.sourceToTarget, targetToSource: doc.targetToSource }) };
+    const definition = record(data.definition ?? data.type) ?? data;
+    const summary: Fields = {
+      row,
+      kind: definition.kind,
+      apiName: definition.apiName,
+      displayName: definition.displayName,
+      primaryKey: definition.primaryKey,
+      titleProperty: definition.titleProperty,
+    };
+    // The catalog can span many types. Send field details only for a type the agent opens.
+    if (name === "get_type") {
+      summary.properties = Array.isArray(definition.properties)
+        ? definition.properties.map(value => {
+          const property = record(value);
+          if (!property) return undefined;
+          const fields = [property.apiName, property.displayName, record(property.dataType)?.base];
+          if (Array.isArray(property.aliases) && property.aliases.length) fields.push(property.aliases);
+          return fields;
+        })
+        : undefined;
+      summary.description = definition.description;
+      summary.aliases = definition.aliases;
+    }
+    if (typeof definition.source === "string") {
+      summary.source = definition.source;
+      summary.target = definition.target;
+      summary.sourceToTarget = definition.sourceToTarget;
+      summary.targetToSource = definition.targetToSource;
+    }
+    return summary;
   }
   const { objectType, primaryKey, title, properties } = data;
   return { row, objectType, primaryKey, title, properties };

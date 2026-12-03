@@ -1,37 +1,43 @@
 # Ontology Agent
 
-基于 Pi Agent Core 的只读业务 Agent。它通过 MCP 发现当前账号可以查询的对象、关系和业务函数，查询实际记录，再生成带行号引用的回答。这个仓库独立提供命令行、网页问答入口和评测工具。业务模型、函数实现和示例数据由 Ontology Platform 的档案提供。
+Ontology Agent 基于 Pi Agent Core，通过 Ontology Platform 的只读 MCP 查询业务对象、关系和函数。每条已核实的回答都带本轮查询的引用。打开网页里的引用，就能核对返回行，以及该行提供的来源系统和原始记录号。
 
 ## 开始使用
 
-需要 Node.js 24。首次克隆后在仓库根目录运行以下命令，只需在安装依赖时联网。
+需要 Node.js 24。在仓库根目录安装依赖，查看命令行入口，然后运行本地测试。
 
 ```sh
 npm ci
-node src/cli.ts models
+node src/cli.ts --help
 npm run check
 ```
 
-`models` 显示当前配置和实际模型 ID，`check` 执行类型检查及本地测试。要先看一次回答如何核对到原始记录，可阅读[凭证测试](test/web-receipts.test.ts)。
+`check` 运行 TypeScript 类型检查和使用模拟模型、MCP 响应的测试，可以在配置 API Key 之前运行。[凭证测试](test/web-receipts.test.ts)
 
 ## 向自己的本体提问
 
-先在 Ontology Platform 发布包含目标类型和字段的消费范围，签发消费令牌。给 Agent 进程提供 `ONTOLOGY_MCP_ORIGIN`（平台地址）、`ONTOLOGY_MCP_PROFILE`（档案名）、`ONTOLOGY_CONSUMER_TOKEN`，使用 DeepSeek 时另需 `DEEPSEEK_API_KEY`。`node src/cli.ts ask "问句"` 查询一次，`node src/cli.ts chat` 开始多轮对话。
+**在网页中使用。** 将本仓库以 `ontology-agent` 为目录名放在平台仓库旁边，并在本仓库运行 `npm ci`。管理员在平台的「接入 Agent → 问答模型」配置提供方。打开「Ontology Agent」即可在登录身份的消费范围内提问，也可以在同一会话中给下一问选模型。其他安装位置通过平台环境变量 `ONTOLOGY_AGENT_ENTRY` 指定 `src/web-turn.ts` 的绝对路径。
 
-将本仓库以 `ontology-agent` 为目录名放在平台仓库旁边，即可按平台说明接入网页问答。其他安装位置通过平台进程的 `ONTOLOGY_AGENT_ENTRY` 指定本仓库的 `src/web-turn.ts`。网页回答里的引用能打开原始记录和业务时点；命令行通过 `--as-of` 复查历史状态。需要可运行的案例时，使用平台仓库中的 `examples/inbound-logistics/`。 [命令行问答](docs/cli.md#对已发布的本体提问)
+**在命令行中使用。** 先从平台的已发布消费范围签发令牌，通过进程环境提供 `ONTOLOGY_CONSUMER_TOKEN` 和模型凭证。下面的命令对应平台仓库的 `examples/inbound-logistics/` 示例。初始化并启动示例档案后，在 Agent 仓库运行。
 
-进行重复测试时，可以给测试档案单独签发消费令牌，把 `ONTOLOGY_AGENT_RUNS_DIR` 设为仓库外的绝对路径。每次运行分别保存回答、工具返回行和评测报告。 [测试记录的位置](docs/cli.md#批量评测)
+```powershell
+$env:ONTOLOGY_MCP_ORIGIN = 'http://127.0.0.1:8026'
+$env:ONTOLOGY_MCP_PROFILE = 'inbound-test'
+node src/cli.ts ask "要货明细 RL-20261202-001 最早在哪一步晚点？" --as-of 2026-12-02T14:00:00+08:00 --time-zone Asia/Shanghai
+```
+
+使用 `chat` 可以连续追问。在线命令行每轮把回答写入 `answer.txt`，把工具调用和返回行写入 `trace.json`。默认位置在系统临时目录，也可用 `ONTOLOGY_AGENT_RUNS_DIR` 指向独立的测试目录。[命令行与运行记录](docs/cli.md#对已发布的本体提问)
 
 ## 选择模型
 
-网页在平台的「接入 Agent → 问答模型」配置提供方，业务用户可以在同一对话的输入框中为下一问选择模型。平台把本轮模型和凭据交给单轮工作进程。命令行的 `ask` 和 `chat` 读取 `ONTOLOGY_AGENT_MODEL`，单次可用 `--model` 覆盖。用 `models` 查看本地 Pi 的 DeepSeek 目录与实际模型 ID。
+网页使用平台保存的配置。独立命令行读取 `ONTOLOGY_AGENT_MODEL`，单次调用可以用 `--model` 覆盖。用 `models` 查看安装的 Pi 版本支持的 DeepSeek 模型及当前配置对应的实际模型 ID。
 
 ```powershell
 $env:ONTOLOGY_AGENT_MODEL = 'deepseek/deepseek-v4-pro'
 node src/cli.ts models
 ```
 
-DeepSeek 使用 `DEEPSEEK_API_KEY`。兼容网关使用 `openaiCompatible/<模型 ID>` 及 `ONTOLOGY_AGENT_GATEWAY_URL`、`ONTOLOGY_AGENT_GATEWAY_KEY`，需支持流式 Chat Completions 与工具调用。网页由平台注入这些值。每条提问绑定登录者的消费范围，辅助建模的提供方单独配置。 [模型适配器](src/model.ts)
+命令行使用 DeepSeek 时从 `DEEPSEEK_API_KEY` 读取密钥。连接兼容网关时，模型名写作 `openaiCompatible/<模型 ID>`，服务地址和密钥分别由 `ONTOLOGY_AGENT_GATEWAY_URL`、`ONTOLOGY_AGENT_GATEWAY_KEY` 提供。网关需要支持流式 Chat Completions 和工具调用。[模型适配器](src/model.ts)
 
 ## 文档
 
