@@ -59,6 +59,10 @@ node src/cli.ts models
 - [命令行与评测](docs/cli.md) · 运行记录、作业配置、无模型定位、批测和费用。
 - [贡献指南](CONTRIBUTING.md) · 源码位置和本地检查。
 
+## 反馈与联系
+
+欢迎在本仓库的 GitHub Issues 提交问题和功能建议。项目交流可邮件联系作者 [shendong020510@163.com](mailto:shendong020510@163.com)。
+
 ## 许可证
 
 本项目采用 [MIT 许可证](LICENSE)。
