@@ -5,12 +5,14 @@
 | 环节 | 实现 | 输出 |
 | --- | --- | --- |
 | 建立会话 | [ontology.ts](../src/ontology.ts) | 通过消费 MCP 获取可见类型、关系与函数，记录档案、发布版本和权限范围 |
-| 定位对象 | [grounding.ts](../src/grounding.ts)、[live.ts](../src/live.ts) | 识别已发布术语，按编号或名称定位实例，保留候选所对应的查询行 |
+| 定位对象 | [grounding.ts](../src/grounding.ts)、[resolver.ts](../src/turn/resolver.ts) | 识别已发布术语，按编号或名称定位实例，保留候选所对应的查询行 |
 | 跨对象查询 | [planner.ts](../src/planner.ts) | 把对象上的条件和关系方向编译成平台查询，保留来源行和分页信息 |
 | 调用与核验 | [agent.ts](../src/agent.ts)、[receipts.ts](../src/receipts.ts) | Pi 驱动工具循环，提交答案时核对调用编号、行号、字段和读取范围 |
 | 生成回答 | [web-receipts.ts](../src/web-receipts.ts)、[web-turn.ts](../src/web-turn.ts) | 区分普通对话、已核实、需澄清和未核实。业务结论附本轮凭证 |
 
 ## 名称、编号和候选
+
+`runTurn` 连接会话、模型、工具和回答渲染。每轮用当前目录和记忆组装提示词，守卫核对函数入参和页面时点，提交答案时执行核验或澄清，最后根据引用记录更新记忆。[编排](../src/live.ts) · [提示词](../src/turn/prompt.ts) · [守卫](../src/turn/guards.ts) · [核验](../src/turn/verify.ts) · [记忆](../src/turn/memory.ts)
 
 同一个业务词可能指对象类型、属性或具体实例。每轮先在可见目录查类型和属性的名称、别名，属性带所属类型返回。定位具体实例时，`resolve_object` 用用户原词查所选类型的主键和标题。若指定编号查空，可以用原值核对其他已发布的业务编号字段。放宽到同一前缀得到的其他对象不能充当该编号的凭证。
 

@@ -55,7 +55,7 @@ node src/cli.ts models
 
 ## 文档
 
-- [问答如何得到凭证](docs/architecture.md) · 对象定位、关联查询、会话和证据核验。
+- [问答如何得到凭证](docs/architecture.md) · `src/turn/` 中的对象定位、工具守卫、提示词、答卷核验和跨轮记忆。
 - [命令行与评测](docs/cli.md) · 运行记录、作业配置、无模型定位、批测和费用。
 - [贡献指南](CONTRIBUTING.md) · 源码位置和本地检查。
 

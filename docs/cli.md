@@ -22,7 +22,7 @@ node src/cli.ts ask "<含对象名称或编号的业务问题>" --as-of 2026-12-
 
 `--as-of` 指定带偏移或 `Z` 的业务时点。查询“当时知道什么”时填这个值，迟到入库的记录不会被当成已知事实。`--time-zone` 指定展示时区，命令行默认 UTC。在线 `ask` 和 `chat` 用 `--model` 覆盖 `ONTOLOGY_AGENT_MODEL`，再回退到内置默认值。`models` 同时输出当前配置名和实际调用的模型 ID。 [模型适配器](../src/model.ts)
 
-要在同一时点追问，把上例的 `ask "问句"` 改为 `chat`，保留时点和时区，逐行输入问题，输入 `/exit` 结束。每轮在系统临时目录 `ontology-agent-runs/answer-*/` 下生成 `answer.txt` 和 `trace.json`。后者记载时点、发布版本、工具参数、请求编号与返回行。`--run-dir` 接受尚未创建的绝对路径，程序在其中为每轮创建一个 `answer-*` 子目录。 [在线入口](../src/live.ts)
+要在同一时点追问，把上例的 `ask "问句"` 改为 `chat`，保留时点和时区，逐行输入问题，输入 `/exit` 结束。每轮在系统临时目录 `ontology-agent-runs/answer-*/` 下生成 `answer.txt` 和 `trace.json`。后者记载时点、发布版本、工具参数、请求编号与返回行。`--run-dir` 接受尚未创建的绝对路径，程序在其中为每轮创建一个 `answer-*` 子目录。 [在线入口](../src/live.ts) · [跨轮记忆](../src/turn/memory.ts)
 
 ## 按作业目录运行
 
