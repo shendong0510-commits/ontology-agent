@@ -6,6 +6,9 @@ import { checkSources, type Submission } from "../src/receipts.ts";
 import { presentWeb } from "../src/web-receipts.ts";
 import { answerContext } from "../src/answer-context.ts";
 import { checkWindow } from "../src/window.ts";
+import { prepareTurn } from "../src/turn/memory.ts";
+import { createResolver } from "../src/turn/resolver.ts";
+import { turnVerification } from "../src/turn/verify.ts";
 
 const asset = {
   apiName: "Asset", displayName: "设备", aliases: ["机具"], primaryKey: "code", titleProperty: "name",
@@ -110,6 +113,47 @@ test("a shared trigram is still a suggestion and incomplete searches require nar
     const broad = await resolveMention(page([hit("X1", "高压泵组", "prefix")], flags).session, asset, "高压");
     assert.equal(broad.status, "narrow");
     assert.deepEqual(clarificationFor([broad])?.sources, []);
+  }
+});
+
+test("a leading exact code survives a truncated tail, but tied or weaker results never auto-select", async () => {
+  const code = (key: string, kind: Match) => ({ ...hit(key, key, kind), matchedProperty: "code" });
+  const lookup = (...rows: CallRecord["rows"]) => resolveMention(page(rows, { exhaustive: true, truncated: true }).session, asset, "T-10");
+  const first = code("T-10", "exact"), weaker = code("T-101", "prefix");
+  const unique = await lookup(first, weaker);
+  assert.equal(unique.status, "exact");
+  assert.deepEqual(unique.candidates.map(c => [c.key, c.row]), [["T-10", 0]]);
+  assert.equal((await lookup(first, { ...first, primaryKey: "other" }, weaker)).status, "similar");
+  assert.equal((await lookup(weaker, first)).status, "similar");
+  assert.equal((await lookup(weaker)).status, "narrow");
+});
+
+test("only the question or its pending clarification can make a lookup block a verified fact", async () => {
+  for (const [question, pendingQuestion, required] of [
+    ["检查 R-1", undefined, true],
+    ["查昨天的", "检查 R-1", true],
+    ["查 R-10 的记录", undefined, false],
+    ["检查关联的设备", undefined, false],
+  ] as const) {
+    const { session, calls } = page([hit("A", "甲泵", "fuzzy"), hit("B", "乙泵", "fuzzy")]);
+    const fact = query("c2", {}, [{ ...row("M-3", "泵站"), properties: { orderNo: "R-1" } }]);
+    calls.push(fact);
+    const live = { ...session, calls, catalog: [asset], definitions: [], profile: "test", asOf } as unknown as Parameters<typeof createResolver>[0];
+    const memory = { stamp: prepareTurn(live, question).signature, entities: [], asOf, pendingQuestion };
+    const turn = prepareTurn(live, question, memory);
+    const resolution = createResolver(live, turn);
+    const lookup = await resolution.resolver.execute("read", { type: "Asset", term: "R-1" });
+    const content = lookup.content[0];
+    assert.ok(content.type === "text");
+    assert.equal(JSON.parse(content.text).requiresChoice, required);
+    const verifier = turnVerification(live, turn, resolution, "UTC");
+    assert.equal(resolution.hasPending("Asset"), required);
+    assert.equal(verifier.pendingClarification(records("c2"))?.mode, required ? "clarify" : undefined);
+    if (!required) {
+      assert.deepEqual(verifier.verify(records("c2"), calls), []);
+      const choice = { mode: "clarify", reason: "需要明确对象", sources: [{ call: "c1", rows: [0, 1] }] };
+      assert.match(verifier.verify(choice, calls).join(""), /来自查询结果/);
+    }
   }
 });
 

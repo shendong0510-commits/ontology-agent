@@ -1,11 +1,30 @@
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { resolveMention, resolveType, type Resolution } from "../grounding.ts";
-import { references, type Entity } from "../receipts.ts";
+import type { Entity } from "../receipts.ts";
 import { rec, type Fields, type Session } from "./guards.ts";
 import type { TurnContext } from "./memory.ts";
 
+// A code inside a longer code was not supplied as a separate identifier.
+function inQuestion(text: string | undefined, term: string) {
+  if (!text || !term) return false;
+  if (/^[A-Za-z0-9]+(?:[-_./:][A-Za-z0-9]+)*$/.test(term))
+    return text.match(/[A-Za-z0-9]+(?:[-_./:][A-Za-z0-9]+)*/g)?.includes(term) ?? false;
+  return text.includes(term);
+}
+
+function readContains(value: unknown, type: string, term: string): boolean {
+  if (Array.isArray(value)) return value.some(item => readContains(item, type, term));
+  const row = rec(value);
+  if (!row) return (typeof value === "string" || typeof value === "number") && String(value) === term;
+  if (typeof row.objectType === "string" && row.primaryKey != null)
+    return (row.objectType === type && (String(row.primaryKey) === term || row.title === term)) ||
+      readContains(row.properties, type, term);
+  return Object.values(row).some(item => readContains(item, type, term));
+}
+
 export function createResolver(session: Session, turn: TurnContext) {
-  const { question, task, currentMemory, prior, chosen, typeDocs } = turn;
+  const { question, currentMemory, prior, chosen, typeDocs } = turn;
+  const fromUser = (term: string) => inQuestion(question, term) || inQuestion(currentMemory?.pendingQuestion, term);
   const resolved = new Map<string, Entity>();
   const mentions = new Map<string, Resolution>();
   const pendingMentions = new Map<string, Resolution>();
@@ -25,33 +44,24 @@ export function createResolver(session: Session, turn: TurnContext) {
       const doc = resolveType(typeDocs, requested);
       if (!doc) throw new Error("请先在本体目录找到可见的对象类型。");
       const type = String(doc.apiName);
-      const discovered = session.calls.filter(c => !c.error && !c.setup && !ambiguousReads.has(c.id))
-        .flatMap(c => c.tool.startsWith("fn_") ? c.rows.flatMap(row => Object.values(row).flatMap(v => {
-          const values = Array.isArray(v) ? v : [v];
-          return values.flatMap(value => {
-            const ref = rec(value);
-            return ref && typeof ref.objectType === "string" && typeDocs.has(ref.objectType) &&
-              (typeof ref.primaryKey === "string" || typeof ref.primaryKey === "number")
-              ? [{ type: ref.objectType, key: String(ref.primaryKey), title: String(ref.title ?? ref.primaryKey) }] : [];
-          });
-        })) : ["traverse_link", "search_objects", "get_object"].includes(c.tool) ? references(c) : []);
-      if (
-        !task.includes(term) && !currentMemory?.lastQuestion?.includes(term) &&
-        ![...prior, ...discovered].some((e) => e.type === type && (e.key === term || e.title === term))
-      ) {
+      const userMention = fromUser(term);
+      if (!userMention && !inQuestion(currentMemory?.lastQuestion, term) &&
+          !prior.some(e => e.type === type && (e.key === term || e.title === term)) &&
+          !session.calls.some(c => !c.error && !c.setup &&
+            (c.tool.startsWith("fn_") || ["search_objects", "get_object", "traverse_link"].includes(c.tool)) &&
+            c.rows.some(row => readContains(row, type, term)))) {
         throw new Error("定位词须来自当前问题、已走过的关系或本会话确认的对象。");
       }
       const match = await resolveMention(session, doc, term, signal);
-      if (match.candidateCall) ambiguousReads.add(match.candidateCall);
       const mention = JSON.stringify([type, term]);
-      mentions.set(mention, match);
-      const requiresChoice = match.status === "similar" || match.status === "narrow" || match.candidates.length > 1;
+      if (userMention) mentions.set(mention, match);
+      const requiresChoice = userMention && (match.status === "similar" || match.status === "narrow" || match.candidates.length > 1);
       if (requiresChoice) {
         pendingMentions.set(mention, match);
         ambiguousReads.add(match.call);
       } else if ((match.status === "exact" || match.status === "prefix" || match.status === "contains") && match.candidates.length === 1) {
         const { type, key, title } = match.candidates[0];
-        if ((match.status === "exact" && question.includes(term)) || (chosen?.type === type && chosen.key === key)) {
+        if ((match.status === "exact" && inQuestion(question, term)) || (chosen?.type === type && chosen.key === key)) {
           for (const [id, pending] of pendingMentions) {
             if (pending.type === type && pending.candidates.some(e => e.key === key)) pendingMentions.delete(id);
           }
@@ -75,5 +85,5 @@ export function createResolver(session: Session, turn: TurnContext) {
     const key = String(row.primaryKey);
     resolved.set(type + "/" + key, { type, key, title: String(row.title ?? key) });
   }
-  return { resolver, resolved, mentions, pendingMentions, hasPending, ambiguousReads, confirmRow };
+  return { resolver, resolved, mentions, pendingMentions, hasPending, ambiguousReads, confirmRow, fromUser };
 }

@@ -71,7 +71,7 @@ export async function resolveMention(session: Session, doc: Fields, term: string
     type, term, status, candidates, call: entry.id, exactCall: entry.id,
     ...(entry.rows.length > 0 && { candidateCall: entry.id }), ...(nameMatch && { nameMatch }),
   });
-  if (entry.truncated || entry.exhaustive === false || entry.rows.length > choiceLimit) return result("narrow");
+  const incomplete = entry.truncated || entry.exhaustive === false || entry.rows.length > choiceLimit;
   const hits = entry.rows.flatMap((row, i) => {
     const entity = entityReference({ ...row, objectType: type });
     const field = (Array.isArray(doc.properties) ? doc.properties as Fields[] : []).find(p => p.apiName === row.matchedProperty);
@@ -80,15 +80,23 @@ export async function resolveMention(session: Session, doc: Fields, term: string
       field?.semanticRole !== "identifier" && field?.semanticRole !== "sourceRecordId");
     return entity ? [{ match: row.match, name, text: String(row.matchedText), entity: { ...entity, row: i } }] : [];
   });
-  if (!hits.length) return result("missing");
   const exact = hits.filter(hit => hit.match === "exact");
-  if (exact.length && (hits.length === 1 || exact.every(hit => !hit.name)))
-    return result(exact.length === 1 ? "exact" : "similar", exact.map(hit => hit.entity), exact.length === 1 && exact[0].name);
+  if (exact.length) {
+    const [first] = exact;
+    // The platform sorts exact matches before weaker ones. A cut-off tail of codes
+    // cannot displace a single exact match at the head of the returned page.
+    if (exact.length === 1 && first.entity.row === 0 && entry.rows[1]?.match !== "exact" &&
+        (!first.name || (!incomplete && hits.length === 1))) return result("exact", [first.entity], first.name);
+    const choices = exact.every(hit => !hit.name) ? exact : hits;
+    return result("similar", choices.slice(0, choiceLimit).map(hit => hit.entity));
+  }
+  if (incomplete) return result("narrow");
+  if (!hits.length) return result("missing");
   const [only] = hits;
   if (hits.length === 1 && only.name && (only.match === "prefix" || only.match === "contains"))
     return result(only.match, [only.entity], true);
   const prefixes = hits.filter(hit => hit.match === "prefix");
-  if (!exact.length && prefixes.length === 1 && !prefixes[0].name && completePrefix(term, prefixes[0].text))
+  if (prefixes.length === 1 && !prefixes[0].name && completePrefix(term, prefixes[0].text))
     return result("prefix", [prefixes[0].entity]);
   return result("similar", hits.map(hit => hit.entity));
 }

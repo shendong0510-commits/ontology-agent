@@ -65,6 +65,7 @@ export const webAnswerSchema = { ...answerSchema, properties: { ...answerSchema.
 export function verifySubmission(candidate: unknown, calls: readonly CallRecord[], context: {
   question: string; types: Map<string, Fields>; zone: string; ambiguousReads: ReadonlySet<string>;
   web?: boolean; prior?: readonly Pick<Entity, "type" | "key">[]; located?: readonly Entity[]; period?: DayPeriod;
+  fromUser?: (term: string) => boolean;
 }) {
   const ref = rec(candidate)?.action;
   if (ref !== undefined && (rec(candidate)?.mode === "conversation" || typeof rec(ref)?.call !== "string" ||
@@ -72,6 +73,10 @@ export function verifySubmission(candidate: unknown, calls: readonly CallRecord[
     return { errors: ["行动链接必须引用本轮成功的 preview_action 调用。"], windowRejected: false };
   const errors = checkSources(candidate, calls, context.question);
   const answer = candidate as WebSubmission;
+  if (!errors.length && answer.mode === "clarify" && context.fromUser && answer.sources.some(source => {
+    const call = calls.find(c => c.id === source.call);
+    return call?.tool === "find_objects" && !context.fromUser!(String(call.arguments.text));
+  })) errors.push("该定位词来自查询结果。请用已经核实的业务明细作答。");
   if (!errors.length && answer.mode === "clarify" && answer.reason === "需要明确对象" && context.ambiguousReads.size &&
       !answer.sources.some(s => context.ambiguousReads.has(s.call))) errors.push("请引用本轮需要确认的候选记录。");
   if (!errors.length) errors.push(...checkRequestedIds(answer, calls, context.types, context.question));
@@ -105,7 +110,7 @@ export function turnVerification(
         return { mode: "clarify", reason: "需补充业务条件", sources: [] };
     },
     verify: (candidate, calls) => {
-      const checked = verifySubmission(candidate, calls, { question: task, types: typeDocs, zone: tz, ambiguousReads, web, period,
+      const checked = verifySubmission(candidate, calls, { question: task, types: typeDocs, zone: tz, ambiguousReads, web, period, fromUser: resolution.fromUser,
         located: [...resolution.mentions.values()].filter(m => m.nameMatch && m.candidates.length === 1).map(m => m.candidates[0]),
         prior: chosen ? [chosen] : currentMemory?.subjects ?? prior });
       windowRejected ||= checked.windowRejected;
