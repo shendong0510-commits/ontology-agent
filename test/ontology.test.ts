@@ -183,7 +183,7 @@ test("raw detail ingested after a historical cutoff never enters the model respo
     const detail = ontology.tools.find(tool => tool.name === "get_object")!;
     const response = await detail.execute("q", { objectType: "Sample", primaryKey: "EX-1" });
     assert.doesNotMatch(JSON.stringify(response.content), /future-detail/);
-    assert.equal(ontology.failure(), "平台返回了业务时点之后入库的记录");
+    assert.equal(ontology.failure(), "平台返回了业务时点之后同步的记录");
     assert.equal(ontology.calls.at(-1)?.error, ontology.failure());
     assert.deepEqual(ontology.calls.at(-1)?.rows, []);
   } finally { await ontology.close(); }

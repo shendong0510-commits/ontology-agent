@@ -28,7 +28,7 @@ export type CallListener = (call: CallRecord, timing: CallTiming, summary: strin
 
 type CallTiming = { elapsedMs: number; error?: string; fatal?: boolean };
 type LookupName = "describe_ontology" | "search_objects" | "find_objects";
-export const lateRecordFailure = "平台返回了业务时点之后入库的记录";
+export const lateRecordFailure = "平台返回了业务时点之后同步的记录";
 const timedReads = new Set(["search_objects", "find_objects", "aggregate_objects", "get_object", "traverse_link"]);
 const authCodes = new Set(["TOKEN_INVALID", "OPERATION_FORBIDDEN", "MCP_ROLE_FORBIDDEN", "MCP_ORIGIN_INVALID"]);
 

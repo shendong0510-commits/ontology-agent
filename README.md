@@ -2,9 +2,9 @@
 
 Ontology Agent 基于 Pi Agent Core，通过 [Ontology Platform](https://github.com/shendong0510-commits/ontology-platform) 的只读 MCP 查询业务对象、关系和函数。每条已核实的回答都带本轮查询的引用。打开网页里的引用，就能核对返回行，以及该行提供的来源系统和原始记录号。
 
-> 工厂 A 上午要的车门线束，仓库收齐了吗？
+> 一厂 上午要的车门线束，仓库收齐了吗？
 
-这批料要了 110 套。在标注了入库时间的入厂物流评测档案里问同一句话，上午 11 点只能查到仓库签了 55 套。下午 2 点再查，第二笔 55 套也有了。图中点开的是第二笔的凭证，仓库系统（WMS）记录的签收时间为 11:26，入库时间为 11:28。可以用平台仓库的 `examples/inbound-logistics-evaluation/prepare.py` 重建这份档案。
+这批料要了 110 套。在标注了同步时间的入厂物流评测档案里问同一句话，上午 11 点只能查到仓库签了 55 套。下午 2 点再查，第二笔 55 套也有了。图中点开的是第二笔的凭证，仓库系统（WMS）记录的签收时间为 11:26，同步时间为 11:28。可以用平台仓库的 `examples/inbound-logistics-evaluation/prepare.py` 重建这份档案。
 
 ![Agent 回答车门线束已收齐，列出两次各 55 套的签收。右侧打开了第二次签收的 WMS 原始记录。](docs/images/inbound-agent-evidence.jpg)
 
@@ -31,7 +31,7 @@ npm run check
 ```powershell
 $env:ONTOLOGY_MCP_ORIGIN = 'http://127.0.0.1:8026'
 $env:ONTOLOGY_MCP_PROFILE = 'inbound-test'
-node src/cli.ts ask "工厂 A 上午要的车门线束，仓库收齐了吗？" --as-of 2026-12-02T11:00:00+08:00 --time-zone Asia/Shanghai
+node src/cli.ts ask "一厂 上午要的车门线束，仓库收齐了吗？" --as-of 2026-12-02T11:00:00+08:00 --time-zone Asia/Shanghai
 ```
 
 使用 `chat` 可以连续追问。在线命令行每轮把回答写入 `answer.txt`，把工具调用和返回行写入 `trace.json`。默认位置在系统临时目录，也可用 `ONTOLOGY_AGENT_RUNS_DIR` 指向独立的测试目录。[命令行与运行记录](docs/cli.md#对已发布的本体提问)

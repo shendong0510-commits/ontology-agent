@@ -4,7 +4,7 @@ import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { pathToFileURL } from "node:url";
 import { validateToolArguments } from "@earendil-works/pi-ai";
-import { clarificationFor, resolveMention } from "./grounding.ts";
+import { resolveMention } from "./grounding.ts";
 import { verifySubmission, webAnswerSchema } from "./live.ts";
 import { openOntology, type CallRecord } from "./ontology.ts";
 import { createQueryTool } from "./planner.ts";
@@ -67,8 +67,9 @@ async function referenceTurn(session: Session, q: Question, plan: Reference, pre
     throw new Error("Type missing from the scoped catalog: " + plan.type);
   } else if ("function" in plan) {
     const key = plan.follow ? previous!.key : plan.key;
-    const located = await resolveMention(session, doc, key);
-    if (located.candidates.length !== 1 || located.candidates[0].key !== key) throw new Error("Unresolved function argument");
+    const primary = String(doc.primaryKey);
+    const located = await read(session, planner, { type: plan.type, where: [{ property: primary, value: key }], fields: [primary] });
+    if (located.rows.length !== 1 || located.rows[0].primaryKey !== key) throw new Error("Unresolved function argument");
     identity = { type: plan.type, key };
     const tool = session.tools.find(t => t.name === "fn_" + plan.function);
     if (!tool) throw new Error("Published function unavailable: " + plan.function);
@@ -80,10 +81,13 @@ async function referenceTurn(session: Session, q: Question, plan: Reference, pre
     submission = referenceRows(call, plan.fields);
   } else if (plan.mode === "clarify") {
     const found = await resolveMention(session, doc, plan.where[0].value);
-    const selection = clarificationFor([found]);
-    if (!selection?.sources.length || found.candidates.length < 2) throw new Error("Expected ambiguous candidates");
-    context.ambiguousReads = new Set([found.call]);
-    submission = { ...selection, sources: selection.sources.map(source => ({ ...source, fields: plan.fields })) };
+    if (found.status !== "similar" || found.candidates.length < 2) throw new Error("Expected ambiguous candidates");
+    // The finder supplies identities. Read the requested attributes on their scoped business rows.
+    const details = await read(session, planner, plan);
+    const rows = found.candidates.map(candidate => details.rows.findIndex(row => row.primaryKey === candidate.key));
+    if (rows.includes(-1)) throw new Error("A candidate is missing its detail record");
+    context.ambiguousReads = new Set([found.call, details.id]);
+    submission = { mode: "clarify", reason: "需要明确对象", sources: [{ call: details.id, rows, fields: plan.fields }] };
   } else {
     const where = plan.follow ? [{ property: String(doc.primaryKey), value: previous!.key }] : plan.where;
     const call = await read(session, planner, { ...plan, where }, plan.inspect);
