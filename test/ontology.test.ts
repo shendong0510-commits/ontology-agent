@@ -2,6 +2,10 @@ import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import { McpTimeoutError } from "@earendil-works/pi-mcp";
 import { openOntology } from "../src/ontology.ts";
+import { readFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
+import { Ajv2020 } from "ajv/dist/2020.js";
+import { handleTurn } from "../src/web-turn.ts";
 
 async function mockOntology(t: TestContext, discovery = false, scopedCatalog = false) {
   const token = "consumer-fixture-credential";
@@ -274,5 +278,35 @@ test("MCP DATABASE_BUSY allows one retry and keeps both attempts in the trace", 
     assert.deepEqual(ontology.calls.slice(3).map(call => [call.id, call.rows]), [["c4", []], ["c5", []]]);
   } finally {
     await ontology.close();
+  }
+});
+
+test("the worker returns schema-valid conversation and failure envelopes", async t => {
+  const { ontology, time } = await mockOntology(t, true, true);
+  await ontology.close();
+  const schema = JSON.parse(await readFile(new URL("./fixtures/agent-worker-protocol.schema.json", import.meta.url), "utf8"));
+  const validate = new Ajv2020().compile(schema);
+  const request = { question: "你好", asOf: time, timeZone: "UTC", memory: null };
+  assert.ok(validate(request), JSON.stringify(validate.errors));
+  const previous = process.env.ONTOLOGY_AGENT_MODEL;
+  const secret = process.env.DEEPSEEK_API_KEY;
+  t.after(() => {
+    if (previous === undefined) delete process.env.ONTOLOGY_AGENT_MODEL;
+    else process.env.ONTOLOGY_AGENT_MODEL = previous;
+    if (secret === undefined) delete process.env.DEEPSEEK_API_KEY;
+    else process.env.DEEPSEEK_API_KEY = secret;
+  });
+  process.env.ONTOLOGY_AGENT_MODEL = "fake/" + fileURLToPath(new URL("./fixtures/greeting.mjs", import.meta.url));
+  const success = await handleTurn(request);
+  assert.ok(validate(JSON.parse(JSON.stringify(success))), JSON.stringify(validate.errors));
+  assert.ok("reply" in success);
+  assert.equal(success.reply.outcome, "conversation");
+  assert.equal(success.scopeFingerprint, "reader");
+  process.env.ONTOLOGY_AGENT_MODEL = "deepseek/deepseek-flash";
+  delete process.env.DEEPSEEK_API_KEY;
+  for (const [zone, code] of [["UTC", "AGENT_MODEL_FAILED"], ["invalid/zone", "TIME_ZONE_INVALID"]]) {
+    const failure = await handleTurn({ ...request, timeZone: zone });
+    assert.deepEqual(failure, { error: code });
+    assert.ok(validate(failure));
   }
 });

@@ -1,20 +1,8 @@
-import { runTurn, type WorkingMemory } from "./live.ts";
+import { runTurn } from "./live.ts";
 import { configuredModel } from "./model.ts";
-import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
+import type { TurnFailure, TurnRequest, TurnResponse } from "./worker-protocol.ts";
 
-interface TurnRequest {
-  question: string;
-  asOf: string;
-  timeZone: string;
-  reasoningEffort?: ThinkingLevel;
-  memory?: WorkingMemory;
-}
-
-async function main() {
-  let input = "";
-  process.stdin.setEncoding("utf8");
-  for await (const chunk of process.stdin) input += chunk;
-  const { question, asOf, timeZone, memory, reasoningEffort } = JSON.parse(input) as TurnRequest;
+export async function handleTurn({ question, asOf, timeZone, memory, reasoningEffort }: TurnRequest): Promise<TurnResponse | TurnFailure> {
 
   try {
     new Intl.DateTimeFormat("zh-CN", { timeZone });
@@ -26,11 +14,14 @@ async function main() {
     return { error: "AGENT_MODEL_FAILED" };
   }
 
-  const turn = await runTurn(question, { web: true, "as-of": asOf, "time-zone": timeZone, model, reasoningEffort }, memory);
+  const turn = await runTurn(question, { web: true, "as-of": asOf, "time-zone": timeZone, model, reasoningEffort }, memory ?? undefined);
   const { failureKind } = turn.result;
   if (failureKind === "model") return { error: "AGENT_MODEL_FAILED" };
   if (failureKind === "infrastructure") return { error: "AGENT_UNAVAILABLE" };
   if (failureKind === "render") return { error: "AGENT_BAD_RESPONSE" };
+
+  if (typeof turn.version !== "number" || typeof turn.scopeFingerprint !== "string" || !turn.scopeFingerprint)
+    return { error: "AGENT_BAD_RESPONSE" };
 
   return {
     reply: {
@@ -65,7 +56,10 @@ function groundingFor(call: string, mentions: Awaited<ReturnType<typeof runTurn>
 if (import.meta.main) {
   // stdout is the platform's JSON transport; a second line would invalidate the response.
   try {
-    process.stdout.write(JSON.stringify(await main()));
+    let input = "";
+    process.stdin.setEncoding("utf8");
+    for await (const chunk of process.stdin) input += chunk;
+    process.stdout.write(JSON.stringify(await handleTurn(JSON.parse(input))));
   } catch {
     process.stdout.write(JSON.stringify({ error: "AGENT_UNAVAILABLE" }));
   }

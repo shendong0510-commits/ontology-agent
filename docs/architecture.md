@@ -33,3 +33,7 @@
 业务人员可以在两轮之间切换到另一个已启用的模型。平台继续传入同一会话已确认的对象和候选，每轮答复单独记录实际使用的模型。会话空闲一小时或服务重启后需要新建。每条行凭证包含查询工具、MCP 请求号，以及源记录提供的系统和单号。平台配置 `ONTOLOGY_AGENT_RUNS_DIR` 后，每轮网页凭证都会写入该目录。命令行的 `trace.json` 还会保存完整调用过程。 [命令行与评测](cli.md)
 
 网页可以为每轮指定 `reasoningEffort`。DeepSeek 使用原生思考开关和推理等级。声明了推理能力的兼容网关使用 Chat Completions 的 `reasoning_effort` 字段。工作进程随结果返回它发送的档位，供平台核对并写入该轮回执。 [模型适配器](../src/model.ts)
+
+## 平台工作进程契约
+
+网页入口从标准输入读取一条请求，并向标准输出写一条答复。`handleTurn` 处理问题并报告实际使用的模型、发布版本、消费范围和本轮证据。平台维护 JSON Schema，本仓库用同一份契约核对成功答复和失败答复。更新协议时两个仓库一起运行契约测试。[类型](../src/worker-protocol.ts) · [协议测试样本](../test/fixtures/agent-worker-protocol.schema.json)

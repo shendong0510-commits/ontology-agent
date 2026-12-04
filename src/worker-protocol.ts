@@ -1,0 +1,38 @@
+import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
+import type { WorkingMemory } from "./live.ts";
+import type { CallRecord } from "./ontology.ts";
+import type { presentWeb } from "./web-receipts.ts";
+
+export interface TurnRequest {
+  question: string;
+  asOf: string;
+  timeZone: string;
+  memory: WorkingMemory | null;
+  reasoningEffort?: ThinkingLevel;
+}
+
+export interface TurnResponse {
+  reply: {
+    message: string;
+    evidence: ReturnType<typeof presentWeb>["evidence"];
+    steps?: ReturnType<typeof presentWeb>["steps"];
+    candidates?: { index: number; label: string; detail?: string }[];
+    outcome: "verified" | "clarification" | "unverified" | "conversation";
+    asOf: string;
+    timeZone: string;
+  };
+  version: number;
+  modelId: string;
+  scopeFingerprint: string;
+  memory: WorkingMemory | null;
+  responseModel?: string;
+  reasoningEffort?: ThinkingLevel;
+  reads?: (Pick<CallRecord, "id" | "tool" | "requestId" | "arguments" | "implementation" | "error"> & {
+    total: number;
+    grounding?: unknown[];
+  })[];
+}
+
+export interface TurnFailure {
+  error: "TIME_ZONE_INVALID" | "AGENT_MODEL_FAILED" | "AGENT_UNAVAILABLE" | "AGENT_BAD_RESPONSE";
+}

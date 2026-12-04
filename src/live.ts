@@ -354,7 +354,7 @@ export async function runTurn(question: string, input: Options, memory?: Working
     }
     const pending = clarificationCandidates(submission, session.calls);
     const outcomes = { records: "verified", clarify: "clarification", conversation: "conversation" } as const;
-    const outcome = submission ? outcomes[submission.mode] : "unverified";
+    const outcome: (typeof outcomes)[keyof typeof outcomes] | "unverified" = submission ? outcomes[submission.mode] : "unverified";
     // A social aside does not advance the business discussion. A failed lookup can supply
     // the user's question for a follow-up, but its rows must never become confirmed objects.
     let nextMemory = currentMemory;

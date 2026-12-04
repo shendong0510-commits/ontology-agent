@@ -1,0 +1,490 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Ontology Agent worker protocol",
+  "$defs": {
+    "ChatCandidate": {
+      "additionalProperties": false,
+      "properties": {
+        "index": {
+          "minimum": 1,
+          "title": "Index",
+          "type": "integer"
+        },
+        "label": {
+          "title": "Label",
+          "type": "string"
+        },
+        "detail": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Detail"
+        }
+      },
+      "required": [
+        "index",
+        "label"
+      ],
+      "title": "ChatCandidate",
+      "type": "object"
+    },
+    "ChatContent": {
+      "additionalProperties": false,
+      "properties": {
+        "outcome": {
+          "enum": [
+            "verified",
+            "clarification",
+            "unverified",
+            "conversation"
+          ],
+          "title": "Outcome",
+          "type": "string"
+        },
+        "asOf": {
+          "title": "Asof",
+          "type": "string"
+        },
+        "timeZone": {
+          "title": "Timezone",
+          "type": "string"
+        },
+        "message": {
+          "minLength": 1,
+          "title": "Message",
+          "type": "string"
+        },
+        "evidence": {
+          "items": {
+            "$ref": "#/$defs/ChatEvidence"
+          },
+          "title": "Evidence",
+          "type": "array"
+        },
+        "candidates": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/ChatCandidate"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Candidates"
+        },
+        "steps": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/ChatStep"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Steps"
+        }
+      },
+      "required": [
+        "outcome",
+        "asOf",
+        "timeZone",
+        "message",
+        "evidence"
+      ],
+      "title": "ChatContent",
+      "type": "object"
+    },
+    "ChatEvidence": {
+      "additionalProperties": false,
+      "properties": {
+        "ref": {
+          "title": "Ref",
+          "type": "string"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        },
+        "record": {
+          "title": "Record",
+          "type": "string"
+        },
+        "sources": {
+          "items": {
+            "$ref": "#/$defs/ChatSource"
+          },
+          "title": "Sources",
+          "type": "array"
+        },
+        "tool": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tool"
+        },
+        "requestId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Requestid"
+        },
+        "fields": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/EvidenceField"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fields"
+        },
+        "object": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EvidenceObject"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "ref",
+        "title",
+        "record",
+        "sources"
+      ],
+      "title": "ChatEvidence",
+      "type": "object"
+    },
+    "ChatSource": {
+      "additionalProperties": false,
+      "properties": {
+        "system": {
+          "title": "System",
+          "type": "string"
+        },
+        "recordId": {
+          "title": "Recordid",
+          "type": "string"
+        },
+        "occurredAt": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Occurredat"
+        },
+        "ingestedAt": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ingestedat"
+        }
+      },
+      "required": [
+        "system",
+        "recordId"
+      ],
+      "title": "ChatSource",
+      "type": "object"
+    },
+    "ChatStep": {
+      "additionalProperties": false,
+      "properties": {
+        "label": {
+          "title": "Label",
+          "type": "string"
+        },
+        "summary": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Summary"
+        },
+        "failed": {
+          "default": false,
+          "title": "Failed",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "label"
+      ],
+      "title": "ChatStep",
+      "type": "object"
+    },
+    "EvidenceField": {
+      "additionalProperties": false,
+      "properties": {
+        "label": {
+          "title": "Label",
+          "type": "string"
+        },
+        "value": {
+          "title": "Value",
+          "type": "string"
+        }
+      },
+      "required": [
+        "label",
+        "value"
+      ],
+      "title": "EvidenceField",
+      "type": "object"
+    },
+    "EvidenceObject": {
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "title": "Type",
+          "type": "string"
+        },
+        "primaryKey": {
+          "title": "Primarykey",
+          "type": "string"
+        },
+        "href": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Href"
+        }
+      },
+      "required": [
+        "type",
+        "primaryKey"
+      ],
+      "title": "EvidenceObject",
+      "type": "object"
+    },
+    "WorkerFailure": {
+      "additionalProperties": false,
+      "properties": {
+        "error": {
+          "enum": [
+            "TIME_ZONE_INVALID",
+            "AGENT_MODEL_FAILED",
+            "AGENT_UNAVAILABLE",
+            "AGENT_BAD_RESPONSE"
+          ],
+          "title": "Error",
+          "type": "string"
+        }
+      },
+      "required": [
+        "error"
+      ],
+      "title": "WorkerFailure",
+      "type": "object"
+    },
+    "WorkerRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "question": {
+          "title": "Question",
+          "type": "string"
+        },
+        "asOf": {
+          "title": "Asof",
+          "type": "string"
+        },
+        "timeZone": {
+          "title": "Timezone",
+          "type": "string"
+        },
+        "memory": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Memory"
+        },
+        "reasoningEffort": {
+          "anyOf": [
+            {
+              "enum": [
+                "off",
+                "minimal",
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reasoningeffort"
+        }
+      },
+      "required": [
+        "question",
+        "asOf",
+        "timeZone",
+        "memory"
+      ],
+      "title": "WorkerRequest",
+      "type": "object"
+    },
+    "WorkerResult": {
+      "additionalProperties": false,
+      "properties": {
+        "reply": {
+          "$ref": "#/$defs/ChatContent"
+        },
+        "version": {
+          "title": "Version",
+          "type": "integer"
+        },
+        "modelId": {
+          "title": "Modelid",
+          "type": "string"
+        },
+        "scopeFingerprint": {
+          "minLength": 1,
+          "title": "Scopefingerprint",
+          "type": "string"
+        },
+        "memory": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Memory"
+        },
+        "reasoningEffort": {
+          "anyOf": [
+            {
+              "enum": [
+                "off",
+                "minimal",
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reasoningeffort"
+        },
+        "responseModel": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Responsemodel"
+        },
+        "reads": {
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "title": "Reads",
+          "type": "array"
+        }
+      },
+      "required": [
+        "reply",
+        "version",
+        "modelId",
+        "scopeFingerprint",
+        "memory"
+      ],
+      "title": "WorkerResult",
+      "type": "object"
+    }
+  },
+  "oneOf": [
+    {
+      "$ref": "#/$defs/WorkerRequest"
+    },
+    {
+      "$ref": "#/$defs/WorkerResult"
+    },
+    {
+      "$ref": "#/$defs/WorkerFailure"
+    }
+  ]
+}
