@@ -26,6 +26,10 @@ node src/cli.ts ask "<含对象名称或编号的业务问题>" --as-of 2026-12-
 
 要在同一时点追问，把上例的 `ask "问句"` 改为 `chat`，保留时点和时区，逐行输入问题，输入 `/exit` 结束。每轮在系统临时目录 `ontology-agent-runs/answer-*/` 下生成 `answer.txt` 和 `trace.json`。后者记载时点、发布版本、工具参数、请求编号与返回行。`--run-dir` 接受尚未创建的绝对路径，程序在其中为每轮创建一个 `answer-*` 子目录。 [在线入口](../src/live.ts) · [跨轮记忆](../src/turn/memory.ts)
 
+询问处置方案时，`ask` 和 `chat` 也可返回供人工核对的相对表单地址。使用方须为相应行动配置消费范围并授予 `actions:preview`。链接以平台站点为基址，打开后可核对参数并提交。
+
+通过平台接入网页时，`src/web-turn.ts` 从标准输入读取请求。省略 `protocol` 或传 `1` 返回一个 JSON。传 `2` 返回逐行 JSON，依次处理 `progress.step`，以 `result` 或 `failure` 结束。命令行 `ask` 和 `chat` 继续输出本轮最终回答。[子进程类型](../src/worker-protocol.ts)
+
 ## 按作业目录运行
 
 作业使用显式的 `--model`，可选 `deepseek/<模型ID>` 或 `fake/<受信任的本地脚本路径>`。本地脚本模拟模型回复，工具查询仍连接真实的消费 MCP。脚本相对路径从运行命令的当前目录解析。

@@ -1,3 +1,4 @@
+import { actionFromReceipt } from "../action-preview.ts";
 import type { ask } from "../agent.ts";
 import type { CallRecord } from "../ontology.ts";
 import { checkRequestedIds, clarificationFor } from "../grounding.ts";
@@ -49,6 +50,10 @@ export const answerSchema = {
         },
       },
     },
+    action: {
+      type: "object", additionalProperties: false, required: ["call"],
+      properties: { call: { type: "string", pattern: "^c[1-9][0-9]*$", description: "成功的 preview_action 调用编号。" } },
+    },
     window: windowSchema,
     reason: { enum: ["需要明确对象", "需要明确业务时点", "需补充业务条件"] },
   },
@@ -60,6 +65,10 @@ export function verifySubmission(candidate: unknown, calls: readonly CallRecord[
   question: string; types: Map<string, Fields>; zone: string; ambiguousReads: ReadonlySet<string>;
   web?: boolean; prior?: readonly Pick<Entity, "type" | "key">[];
 }) {
+  const ref = rec(candidate)?.action;
+  if (ref !== undefined && (rec(candidate)?.mode === "conversation" || typeof rec(ref)?.call !== "string" ||
+      !actionFromReceipt({ call: String(rec(ref)?.call) }, calls)))
+    return { errors: ["行动链接必须引用本轮成功的 preview_action 调用。"], windowRejected: false };
   const errors = checkSources(candidate, calls, context.question);
   const answer = candidate as WebSubmission;
   if (!errors.length && answer.mode === "clarify" && answer.reason === "需要明确对象" && context.ambiguousReads.size &&

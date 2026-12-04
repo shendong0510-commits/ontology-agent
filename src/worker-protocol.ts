@@ -1,5 +1,6 @@
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { WorkingMemory } from "./live.ts";
+import type { ChatAction } from "./action-preview.ts";
 import type { CallRecord } from "./ontology.ts";
 import type { presentWeb } from "./web-receipts.ts";
 
@@ -17,6 +18,7 @@ export type TurnEvent = { type: "progress"; step: ProgressStep } | ({ type: "res
 
 export interface TurnResponse {
   reply: {
+    action?: ChatAction;
     message: string;
     evidence: ReturnType<typeof presentWeb>["evidence"];
     steps?: ReturnType<typeof presentWeb>["steps"];

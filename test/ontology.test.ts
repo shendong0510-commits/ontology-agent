@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import { McpTimeoutError } from "@earendil-works/pi-mcp";
+import { verifySubmission } from "../src/turn/verify.ts";
 import { openOntology } from "../src/ontology.ts";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
@@ -8,7 +9,7 @@ import { Ajv2020 } from "ajv/dist/2020.js";
 import { handleTurn, writeTurn } from "../src/web-turn.ts";
 import type { TurnEvent } from "../src/worker-protocol.ts";
 
-async function mockOntology(t: TestContext, discovery = false, scopedCatalog = false) {
+async function mockOntology(t: TestContext, discovery = false, scopedCatalog = false, actionPreview = false) {
   const token = "consumer-fixture-credential";
   const time = "2030-07-01T11:00:00.000Z";
   const dataTime = { objectType: "Snapshot", property: "observedAt" };
@@ -34,7 +35,7 @@ async function mockOntology(t: TestContext, discovery = false, scopedCatalog = f
     readContext: { version: 1 },
     sourceState: { status: "ready" },
   };
-  const tools = ["search_objects", "get_object", "aggregate_objects", "traverse_link", "fn_Calculate", "fn_Hidden", "describe_ontology"].map(name => ({
+  const tools = ["search_objects", "get_object", "aggregate_objects", "traverse_link", "fn_Calculate", "fn_Hidden", "describe_ontology", ...(actionPreview ? ["preview_action"] : [])].map(name => ({
     name, annotations: { readOnlyHint: true },
     inputSchema: { type: "object", properties: name.startsWith("fn_") ? {
       asOf: { type: "string" }, ...(discovery && { columns: { type: "array", items: { type: "string" } } }),
@@ -71,6 +72,8 @@ async function mockOntology(t: TestContext, discovery = false, scopedCatalog = f
         ? { items: [rawObject], total: 2, nextCursor: "object-page-2" }
         : { items: [{ properties: { [dataTime.property]: time } }], total: 1, nextCursor: null },
       get_object: rawObject,
+      preview_action: { actionType: "AdjustUnits", displayName: "调整数量", parameters: { quantity: 8 },
+        expectedEdits: [], warnings: [], submitHref: "/p/sample-profile/actions?action=AdjustUnits&p.quantity=8", unprefilledParameters: [] },
       aggregate_objects: { groups: [], matchedCount: 0 },
       traverse_link: { items: [], total: 0 },
       describe_ontology: { items: [{ kind: "objectType", apiName: "Sample",
@@ -102,7 +105,7 @@ async function mockOntology(t: TestContext, discovery = false, scopedCatalog = f
       scopeFingerprint: params.name === "describe_ontology" && !scopedCatalog ? undefined
         : params.arguments.changedScope ? "changed" : "reader",
     };
-    return respond({ content: [{ type: "text", text: "raw" }], structuredContent: { data, readContext } });
+    return respond({ content: [{ type: "text", text: "raw" }], structuredContent: { data, readContext, ...(actionPreview && { requestId: "preview-fixture" }) } });
   });
 
   const summaries: string[] = [];
@@ -335,6 +338,34 @@ test("MCP DATABASE_BUSY allows one retry and keeps both attempts in the trace", 
   }
 });
 
+test("处置问题引用本轮行动预览，只有平台提供的表单进入答复", async t => {
+  const { ontology, time } = await mockOntology(t, true, true, true);
+  try {
+    const old = process.env.ONTOLOGY_AGENT_MODEL;
+    t.after(() => {
+      if (old === undefined) delete process.env.ONTOLOGY_AGENT_MODEL;
+      else process.env.ONTOLOGY_AGENT_MODEL = old;
+    });
+    process.env.ONTOLOGY_AGENT_MODEL = "fake/" + fileURLToPath(new URL("./fixtures/preview-action.mjs", import.meta.url));
+    const result = await handleTurn({ question: "要不要补料？", asOf: time, timeZone: "UTC", memory: null });
+    assert.ok("reply" in result, JSON.stringify(result));
+    assert.equal(result.reply.outcome, "verified");
+    assert.match(result.reply.message, /尚未执行，需要在平台核对后提交/);
+    assert.deepEqual(result.reply.action, { label: "调整数量", actionType: "AdjustUnits",
+      href: "/p/sample-profile/actions?action=AdjustUnits&p.quantity=8", unprefilled: [] });
+    const receipt = ontology.tools.find(tool => tool.name === "preview_action")!;
+    await receipt.execute("preview", { actionType: "AdjustUnits", parameters: { quantity: 8 } });
+    const success = ontology.calls.at(-1)!;
+    for (const ref of [ontology.calls[0].id, "c99", "c30"]) {
+      const candidate = { mode: "records", sources: [{ call: success.id }], action: { call: ref } };
+      const checked = verifySubmission(candidate, [...ontology.calls, { ...success, id: "c30", error: "ACTION_TYPE_NOT_FOUND" }], {
+        question: "要不要补料？", types: new Map(), zone: "UTC", ambiguousReads: new Set(), web: true,
+      });
+      assert.match(checked.errors[0], /preview_action/);
+    }
+  } finally { await ontology.close(); }
+});
+
 test("protocol 2 emits one safe NDJSON step per business call before its result", async t => {
   const { ontology, time, token } = await mockOntology(t, true, true);
   await ontology.close();
@@ -395,6 +426,7 @@ test("the worker returns schema-valid conversation and failure envelopes", async
   assert.ok(validate(JSON.parse(JSON.stringify(success))), JSON.stringify(validate.errors));
   assert.ok("reply" in success);
   assert.equal(success.reply.outcome, "conversation");
+  assert.equal(success.reply.action, undefined);
   assert.equal(success.scopeFingerprint, "reader");
   process.env.ONTOLOGY_AGENT_MODEL = "deepseek/deepseek-flash";
   delete process.env.DEEPSEEK_API_KEY;

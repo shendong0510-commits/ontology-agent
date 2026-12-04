@@ -1,3 +1,4 @@
+import { actionFromReceipt, actionNotice, type ActionReference } from "./action-preview.ts";
 import { groupDigest, groupReceipt } from "./aggregate-receipts.ts";
 import type { AnswerWindow } from "./window.ts";
 import type { CallRecord, openOntology } from "./ontology.ts";
@@ -16,7 +17,7 @@ const conversationReplies = {
 type ConversationAct = keyof typeof conversationReplies;
 export const conversationActs = Object.keys(conversationReplies);
 type ConversationReply = { mode: "conversation"; sources: Selection[]; act: ConversationAct; language?: "zh" | "en"; reason?: never };
-export type Submission = ConversationReply | { mode: "records" | "clarify"; sources: Selection[]; reason?: string; window?: AnswerWindow };
+export type Submission = ConversationReply | { mode: "records" | "clarify"; sources: Selection[]; reason?: string; window?: AnswerWindow; action?: ActionReference };
 export type Entity = { type: string; key: string; title: string };
 const rec = (x: unknown): Fields | undefined =>
   typeof x === "object" && x !== null && !Array.isArray(x) ? (x as Fields) : undefined;
@@ -220,6 +221,10 @@ export function shown(value: unknown, tz: string): string {
 export function renderReceipts(submission: Submission, s: Session, tz: string): string {
   if (submission.mode === "conversation") return conversationMessage(submission, s);
   const lines: string[] = [];
+  if (submission.action) {
+    const action = actionFromReceipt(submission.action, s.calls);
+    if (action) lines.push(action.label + "：" + actionNotice + "\n" + action.href);
+  }
   const cited = s.calls.filter((c) => submission.sources.some((source) => source.call === c.id));
   if (submission.mode === "clarify") {
     const candidates = clarificationCandidates(submission, s.calls);
@@ -333,6 +338,11 @@ export function receiptLabels(s: Session, call: CallRecord) {
   const labels = fieldLabels(s, call);
   if (Array.isArray(type?.properties)) for (const p of type.properties) {
     if (typeof p.apiName === "string" && typeof p.displayName === "string") labels.set(p.apiName, p.displayName);
+  }
+  if (call.tool === "preview_action") {
+    labels.set("displayName", "预览行动");
+    labels.set("warnings", "提交条件提示");
+    labels.set("expectedEdits", "预期变化");
   }
   labels.set("primaryKey", "主键");
   labels.set("title", "名称");

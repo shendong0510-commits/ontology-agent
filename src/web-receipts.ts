@@ -1,3 +1,4 @@
+import { actionFromReceipt, actionNotice, type ChatAction } from "./action-preview.ts";
 import { groupReceipt } from "./aggregate-receipts.ts";
 import { provenance, rolesOf, type PropertyRoles } from "./roles.ts";
 import type { CallRecord, openOntology } from "./ontology.ts";
@@ -9,6 +10,12 @@ type Fields = Record<string, unknown>;
 type Highlight = { call: string; row: number; fields: string[] };
 export type WebSubmission = Submission & { highlights?: Highlight[] };
 type Source = { system: string; recordId: string; occurredAt?: string; ingestedAt?: string };
+type Evidence = { ref: string; title: string; record: string; sources: Source[]; tool: string; requestId?: string;
+  fields: { label: string; value: string }[]; object?: ReturnType<typeof objectLink> };
+type WebPresentation = {
+  message: string; evidence: Evidence[]; steps: NonNullable<ReturnType<typeof progressStep>>[];
+  candidates?: { index: number; label: string; detail: string }[]; action?: ChatAction;
+};
 const record = (v: unknown): Fields | undefined => v !== null && typeof v === "object" && !Array.isArray(v) ? v as Fields : undefined;
 
 export const highlightSchema = {
@@ -81,16 +88,16 @@ export function progressStep(s: Session, call: CallRecord, includeDiscovery: boo
     summary: call.error ? "本次查询未完成" : `查到 ${call.total ?? call.rows.length} 条记录`, failed: !!call.error };
 }
 
-export function presentWeb(answer: WebSubmission, s: Session, tz: string, mentions: Resolution[] = [], includeDiscovery = false) {
+export function presentWeb(answer: WebSubmission, s: Session, tz: string, mentions: Resolution[] = [], includeDiscovery = false): WebPresentation {
   const steps = s.calls.flatMap(call => progressStep(s, call, includeDiscovery) ?? []);
   if (answer.mode === "conversation") return { message: conversationMessage(answer, s), evidence: [], steps: includeDiscovery ? steps : [] };
+  const action = answer.action && actionFromReceipt(answer.action, s.calls);
   const cited = answer.sources.map(source => s.calls.find(c => c.id === source.call)!);
   const roles = rolesOf(s.catalog);
   const known = new Map<string, Source>();
   for (const c of s.calls) if (!c.setup && !c.error) for (const row of c.rows)
     for (const src of provenance(record(row.properties) ?? row, roles.get(String(row.objectType)))) known.set(src.system + " | " + src.recordId, src);
-  const evidence: { ref: string; title: string; record: string; sources: Source[]; tool: string; requestId?: string;
-    fields: { label: string; value: string }[]; object?: ReturnType<typeof objectLink> }[] = [];
+  const evidence: Evidence[] = [];
   const facts = new Map<string, Map<string, string>>();
   const totals: string[] = [];
   for (const source of answer.sources) {
@@ -112,7 +119,8 @@ export function presentWeb(answer: WebSubmission, s: Session, tz: string, mentio
       const props = record(row.properties);
       const group = groupReceipt(c, row);
       const values = group ? { ...row, key: group.key, values: group.values, objectCount: row.objectCount } : props ? { primaryKey: row.primaryKey, title: row.title, ...props } : row;
-      const keys = source.fields ?? (group ? ["key", "values", "objectCount"] : Object.keys(values));
+      const keys = source.fields ?? (c.tool === "preview_action" ? ["displayName", "warnings"] :
+        group ? ["key", "values", "objectCount"] : Object.keys(values));
       const ref = c.id + "/" + i;
       const rowFacts = new Map<string, string>();
       const fields = keys.map(k => {
@@ -142,7 +150,7 @@ export function presentWeb(answer: WebSubmission, s: Session, tz: string, mentio
     const message = similar ? `“${similar.term}”没有精确匹配。请确认下面的相近名称，也可以补充完整名称或编号。` :
       answer.reason === "需要明确业务时点" ? "要查哪个日期、几点的业务记录？" :
       candidates.length || answer.reason === "需要明确对象" ? "你要查的是哪一个对象？可以选择候选，也可以补充名称或单号。" : "请补充要查询的业务范围。";
-    return { message, evidence, steps, candidates };
+    return { message: action ? message + "\n\n" + actionNotice : message, evidence, steps, candidates, ...(action && { action }) };
   }
   const highlights = [...(answer.highlights ?? [])];
   // Identification rows explain which batch was matched; an observed outcome leads them.
@@ -161,6 +169,6 @@ export function presentWeb(answer: WebSubmission, s: Session, tz: string, mentio
   const summary = [...leads, ...totals].join("\n\n");
   // Keep every requested row accessible even when only the key facts lead the message.
   const groups = cited.filter(c => c.rows.length).map(c => receiptLabels(s, c).title + " [" + c.id + "]");
-  return { message: [summary, groups.length ? "查询明细可查看" + groups.join("、") + "。" : ""].filter(Boolean).join("\n\n"),
-    evidence, steps };
+  return { message: [summary, groups.length ? "查询明细可查看" + groups.join("、") + "。" : "", action && actionNotice].filter(Boolean).join("\n\n"),
+    evidence, steps, ...(action && { action }) };
 }

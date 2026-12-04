@@ -38,6 +38,8 @@ node src/cli.ts ask "一厂 上午要的车门线束，仓库收齐了吗？" --
 
 使用 `chat` 可以连续追问。在线命令行每轮把回答写入 `answer.txt`，把工具调用和返回行写入 `trace.json`。默认位置在系统临时目录，也可用 `ONTOLOGY_AGENT_RUNS_DIR` 指向独立的测试目录。[命令行与运行记录](docs/cli.md#对已发布的本体提问)
 
+平台问答可逐步显示每次查询的结果条数。询问怎么处理时，有行动预览权限的用户还能得到一条预填表单链接，打开平台核对后即可提交。[查询进度与行动预览](docs/architecture.md)
+
 ### Agent 从哪里取数
 
 网页和数据查询服务由 Ontology Platform 提供。Agent 从只读 MCP 获取当前身份可用的工具，定位业务对象，按需查询关系或调用函数，再依据返回行核验回答里的引用。[从问句到原始凭证](docs/architecture.md)

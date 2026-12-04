@@ -54,7 +54,7 @@ function canonical(value: unknown): string {
 }
 
 function rowsOf(name: string, data: Fields): Fields[] | undefined {
-  if (["get_object", "get_type", "get_saved_object_set"].includes(name)) return [data];
+  if (["get_object", "get_type", "get_saved_object_set", "preview_action"].includes(name)) return [data];
   if (name.startsWith("fn_") || name === "run_function") {
     if (!Array.isArray(data.rows)) {
       if (!Object.hasOwn(data, "result")) return;
@@ -68,6 +68,8 @@ function rowsOf(name: string, data: Fields): Fields[] | undefined {
 }
 
 function modelRow(name: string, data: Fields, row: number): Fields {
+  if (name === "preview_action") return { row, actionType: data.actionType, displayName: data.displayName,
+    expectedEdits: data.expectedEdits, warnings: data.warnings, unprefilledParameters: data.unprefilledParameters };
   if (name === "find_objects") return { ...data, row };
   if (name.startsWith("fn_") || ["run_function", "aggregate_objects", "list_saved_object_sets", "get_saved_object_set"].includes(name)) {
     return { ...data, row };
@@ -95,6 +97,10 @@ function modelRow(name: string, data: Fields, row: number): Fields {
         : undefined;
       summary.description = definition.description;
       summary.aliases = definition.aliases;
+    }
+    if (definition.kind === "actionType" && Array.isArray(definition.parameters)) {
+      summary.parameters = definition.parameters.map(({ apiName, displayName, dataType, required }) =>
+        ({ apiName, displayName, dataType, required }));
     }
     if (typeof definition.source === "string") {
       summary.source = definition.source;

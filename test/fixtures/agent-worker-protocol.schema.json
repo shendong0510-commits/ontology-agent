@@ -2,6 +2,41 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Ontology Agent worker protocol",
   "$defs": {
+    "ChatAction": {
+      "additionalProperties": false,
+      "properties": {
+        "label": {
+          "maxLength": 100,
+          "minLength": 1,
+          "title": "Label",
+          "type": "string"
+        },
+        "actionType": {
+          "minLength": 1,
+          "title": "Actiontype",
+          "type": "string"
+        },
+        "href": {
+          "title": "Href",
+          "type": "string"
+        },
+        "unprefilled": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Unprefilled",
+          "type": "array"
+        }
+      },
+      "required": [
+        "label",
+        "actionType",
+        "href",
+        "unprefilled"
+      ],
+      "title": "ChatAction",
+      "type": "object"
+    },
     "ChatCandidate": {
       "additionalProperties": false,
       "properties": {
@@ -37,6 +72,17 @@
     "ChatContent": {
       "additionalProperties": false,
       "properties": {
+        "action": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ChatAction"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "outcome": {
           "enum": [
             "verified",
