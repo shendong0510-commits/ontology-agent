@@ -4,6 +4,7 @@ import { checkRequestedIds, clarificationFor, resolveMention, resolveType, vocab
 import type { CallRecord } from "../src/ontology.ts";
 import { checkSources, type Submission } from "../src/receipts.ts";
 import { presentWeb } from "../src/web-receipts.ts";
+import { answerContext } from "../src/answer-context.ts";
 import { checkWindow } from "../src/window.ts";
 
 const asset = {
@@ -57,23 +58,47 @@ test("name resolution preserves ranked candidates and receipts for clarification
   assert.deepEqual(web.evidence.map(e => e.ref), ["c1/0", "c1/1"]);
 });
 
-test("exact and bounded prefixes resolve only when unambiguous", async () => {
+test("unique names resolve on exact, prefix and contains while competing names require a choice", async () => {
   const lookup = (...rows: CallRecord["rows"]) => page(rows).session;
   const normalized = await resolveMention(lookup(hit("A", "园区A", "exact"), hit("B", "园区A东门", "prefix")), asset, "园区 Ａ");
-  assert.equal(normalized.status, "exact");
-  assert.deepEqual(normalized.candidates.map(c => c.key), ["A"]);
+  assert.equal(normalized.status, "similar");
+  assert.deepEqual(normalized.candidates.map(c => c.key), ["A", "B"]);
   const variants = await resolveMention(lookup(hit("L", "冷却水泵左侧", "prefix"), hit("R", "冷却水泵右侧", "prefix")), asset, "冷却水泵");
   assert.equal(variants.status, "similar");
   const duplicates = await resolveMention(lookup(hit("A", "园区A", "exact"), hit("B", "园区Ａ", "exact")), asset, "园区 A");
   assert.deepEqual(duplicates.candidates.map(c => c.key), ["A", "B"]);
   for (const [term, title, rank, status] of [
-    ["水泵总成", "高压水泵总成", "contains", "similar"], ["温控X1", "温控X10", "prefix", "similar"],
-    ["Pump", "Pumpkin", "prefix", "similar"], ["Pump", "Pump Station", "prefix", "prefix"],
+    ["水泵总成", "高压水泵总成", "contains", "contains"], ["温控X1", "温控X10", "prefix", "prefix"],
+    ["Pump", "Pumpkin", "prefix", "prefix"], ["Pump", "Pump Station", "prefix", "prefix"],
     ["温控X1", "温控X1-总成", "prefix", "prefix"], ["冷却水泵", "冷却水泵总成", "prefix", "prefix"],
   ] as const) {
     const result = await resolveMention(lookup(hit("P", title, rank)), asset, term);
     assert.equal(result.status, status);
     assert.deepEqual(result.candidates.map(c => [c.key, c.row]), [["P", 0]]);
+  }
+});
+
+test("matched fields distinguish a published alias from a code, and the displayed name has a real receipt", async () => {
+  const alias = { ...asset, properties: [...asset.properties, { apiName: "nickname", semanticRole: "name", dataType: { base: "string" } }] };
+  const { session, calls } = page([{ ...hit("K1", "华源设备有限公司", "contains"), matchedProperty: "nickname", matchedText: "东部华源" }]);
+  const match = await resolveMention(session, alias, "华源");
+  const body = records("c2");
+  calls.push(query("c2", { property: "code", op: "eq", value: "K1" }, [row("K1", "华源设备有限公司")]));
+  assert.equal(match.status, "contains");
+  const context = answerContext(body, calls, [match], undefined, "UTC");
+  const view = { calls, catalog: [alias], definitions: [], profile: "test" } as unknown as Parameters<typeof presentWeb>[1];
+  const web = presentWeb(body, view, "UTC", [match], false, context);
+  assert.match(web.message, /按华源设备有限公司查 \[c1\/0\]/);
+  assert.equal(web.evidence.find(e => e.ref === "c1/0")?.object?.primaryKey, "K1");
+  assert.equal(answerContext(body, calls, [{ ...match, candidates: [{ ...match.candidates[0], key: "K2" }] }], undefined, "UTC").names.length, 0);
+  for (const [text, term, kind, status] of [
+    ["AA-100", "AA-10", "prefix", "similar"], ["ABC-20", "ABC", "prefix", "prefix"],
+    ["AA-100", "A-10", "contains", "similar"],
+  ] as const) {
+    const code = { ...hit(text, "机具", kind), matchedProperty: "code", matchedText: text };
+    const resolved = await resolveMention(page([code]).session, asset, term);
+    assert.equal(resolved.status, status);
+    assert.equal(resolved.nameMatch, undefined);
   }
 });
 
@@ -144,6 +169,11 @@ test("a time-bound comparison accepts only function rows linked to the selected 
   const brief = (rows: number[]): Submission => ({ mode: "records", window, sources: [{ call: "c2", rows }] });
   const check = (s: Submission, ...calls: CallRecord[]) => checkWindow(s, calls, typed);
   assert.deepEqual(check(brief([0]), early, list), []);
+  const utc = query("c1", { all: [
+    { property: "due", op: "gte", value: "2030-06-20T00:45:00Z" },
+    { property: "due", op: "lt", value: "2030-06-20T01:15:00Z" },
+  ] }, early.rows);
+  assert.deepEqual(check(brief([0]), utc, list), []);
   assert.match(check(brief([0, 1]), early, list)[0], /c2\/1/);
   assert.ok(check(brief([0]), query("c1", bounds("ingestedAt", "2030-06-20T09:15:00+08:00"), early.rows), list).length);
   assert.ok(check(brief([0]), query("c1", bounds("due", "2030-06-20T13:15:00+08:00"), early.rows), list).length);

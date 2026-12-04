@@ -14,6 +14,17 @@ test("a valid row for another key cannot answer an explicit ID, even without a c
   assert.equal(checkAnswerSubjects(answer("c2"), [wrong], types, "请查 T-100。").length, 1);
   assert.deepEqual(checkAnswerSubjects(answer("c2"), [wrong], types, "请查 T-200。"), []);
 });
+test("a primary-key lookup made from a business description binds the cited identity", () => {
+  const first = lookup("c1", ["T-100"], { all: [{ property: "key", op: "in", value: ["T-100"] }] });
+  const browse = lookup("c2", ["T-100", "T-200"]);
+  const question = "昨天开出的那张单现在到哪了？";
+  assert.deepEqual(checkAnswerSubjects(answer("c2", [0]), [first, browse], types, question), []);
+  assert.equal(checkAnswerSubjects(answer("c2", [1]), [first, browse], types, question).length, 1);
+  const deadline = lookup("c3", ["T-100"], { property: "deadline", op: "lt", value: "2030-02-01" });
+  assert.equal(checkAnswerSubjects(answer("c2", [1]), [deadline, browse], types, question).length, 1);
+  assert.deepEqual(checkAnswerSubjects(answer("c2", [0]), [deadline, browse], types, question), []);
+  assert.equal(checkAnswerSubjects(answer("c2"), [browse], types, "查华源", [], [{ type: "Ticket", key: "T-100" }]).length, 1);
+});
 test("compare, follow up, and traverse a same-type relationship without losing the subject", () => {
   const page = lookup("c2", ["T-100","T-200"]);
   assert.deepEqual(checkAnswerSubjects(answer("c2"), [page], types, "比较 T-100 和 T-200"), []);

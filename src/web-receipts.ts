@@ -1,3 +1,4 @@
+import type { answerContext } from "./answer-context.ts";
 import { actionFromReceipt, actionNotice, type ChatAction } from "./action-preview.ts";
 import { groupReceipt } from "./aggregate-receipts.ts";
 import { provenance, rolesOf, type PropertyRoles } from "./roles.ts";
@@ -88,7 +89,7 @@ export function progressStep(s: Session, call: CallRecord, includeDiscovery: boo
     summary: call.error ? "本次查询未完成" : `查到 ${call.total ?? call.rows.length} 条记录`, failed: !!call.error };
 }
 
-export function presentWeb(answer: WebSubmission, s: Session, tz: string, mentions: Resolution[] = [], includeDiscovery = false): WebPresentation {
+export function presentWeb(answer: WebSubmission, s: Session, tz: string, mentions: Resolution[] = [], includeDiscovery = false, context?: ReturnType<typeof answerContext>): WebPresentation {
   const steps = s.calls.flatMap(call => progressStep(s, call, includeDiscovery) ?? []);
   if (answer.mode === "conversation") return { message: conversationMessage(answer, s), evidence: [], steps: includeDiscovery ? steps : [] };
   const action = answer.action && actionFromReceipt(answer.action, s.calls);
@@ -166,9 +167,16 @@ export function presentWeb(answer: WebSubmission, s: Session, tz: string, mentio
     for (const e of evidence.filter(e => e.fields.length).slice(0, 3))
       leads.push(e.fields.slice(0, 4).map(f => f.label + "为" + f.value).join("，") + " [" + e.ref + "]。");
   }
+  for (const source of context?.names ?? []) {
+    if (evidence.some(e => e.ref === source.ref)) continue;
+    const { entity, call, ref } = source;
+    evidence.push({ ref, title: "对象定位", record: entity.title, tool: call.tool, requestId: call.requestId,
+      sources: [], fields: [{ label: "名称", value: entity.title }],
+      object: objectLink(s.profile!, { objectType: entity.type, primaryKey: entity.key }) });
+  }
   const summary = [...leads, ...totals].join("\n\n");
   // Keep every requested row accessible even when only the key facts lead the message.
   const groups = cited.filter(c => c.rows.length).map(c => receiptLabels(s, c).title + " [" + c.id + "]");
-  return { message: [summary, groups.length ? "查询明细可查看" + groups.join("、") + "。" : "", action && actionNotice].filter(Boolean).join("\n\n"),
+  return { message: [summary, context?.message, groups.length ? "查询明细可查看" + groups.join("、") + "。" : "", action && actionNotice].filter(Boolean).join("\n\n"),
     evidence, steps, ...(action && { action }) };
 }

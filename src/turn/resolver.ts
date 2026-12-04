@@ -49,7 +49,7 @@ export function createResolver(session: Session, turn: TurnContext) {
       if (requiresChoice) {
         pendingMentions.set(mention, match);
         ambiguousReads.add(match.call);
-      } else if ((match.status === "exact" || match.status === "prefix") && match.candidates.length === 1) {
+      } else if ((match.status === "exact" || match.status === "prefix" || match.status === "contains") && match.candidates.length === 1) {
         const { type, key, title } = match.candidates[0];
         if ((match.status === "exact" && question.includes(term)) || (chosen?.type === type && chosen.key === key)) {
           for (const [id, pending] of pendingMentions) {

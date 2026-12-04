@@ -1,3 +1,4 @@
+import { propertyRoles } from "./roles.ts";
 import type { CallRecord } from "./ontology.ts";
 import { entityReference, type Entity, type Submission } from "./receipts.ts";
 
@@ -19,7 +20,7 @@ export function selectedSubjects(answer: Submission, calls: readonly CallRecord[
 }
 
 export function checkAnswerSubjects(answer: Submission, calls: readonly CallRecord[], types: Map<string, Fields>,
-  question: string, prior: readonly Subject[] = []) {
+  question: string, prior: readonly Subject[] = [], located: readonly Subject[] = []) {
   if (answer.mode === "conversation" || !answer.sources.length) return [];
   const tokens = new Set(idTokens(question)), words = normalize(question);
   const mentioned = (value: string) => referenceId(value) || /^[\da-z]+$/i.test(value)
@@ -29,6 +30,7 @@ export function checkAnswerSubjects(answer: Submission, calls: readonly CallReco
     if (!expected.has(type)) expected.set(type, new Set());
     expected.get(type)!.add(key);
   }
+  for (const subject of located) allow(subject.type, subject.key);
   function anchored(value: unknown, doc?: Fields): boolean {
     const p = record(value);
     if (!p) return false;
@@ -41,6 +43,16 @@ export function checkAnswerSubjects(answer: Submission, calls: readonly CallReco
       (p.property === doc?.primaryKey || p.property === doc?.titleProperty || referenceId(String(v))) && mentioned(String(v)));
   }
 
+  // A business filter, key lookup or traversal establishes which identities its rows prove.
+  const grounded = new Map<string, Set<string>>();
+  function businessFilter(value: unknown, knowledgeTime?: unknown): boolean {
+    const p = record(value);
+    if (!p) return false;
+    if (Array.isArray(p.all)) return p.all.some(part => businessFilter(part, knowledgeTime));
+    if (Array.isArray(p.any)) return p.any.length > 0 && p.any.every(part => businessFilter(part, knowledgeTime));
+    if (p.related) return record(p.related)?.quantifier === "any";
+    return typeof p.property === "string" && p.property !== knowledgeTime;
+  }
   const successful = calls.filter(c => !c.setup && !c.error);
   for (const call of successful) {
     const type = String(call.arguments.objectType);
@@ -48,9 +60,14 @@ export function checkAnswerSubjects(answer: Submission, calls: readonly CallReco
     if (!doc || !["search_objects", "get_object"].includes(call.tool)) continue;
     const scoped = call.tool === "get_object" ? mentioned(String(call.arguments.primaryKey)) :
       anchored(record(call.arguments.query)?.filter, doc);
+    const hasFilter = call.tool === "get_object" || businessFilter(record(call.arguments.query)?.filter, propertyRoles(doc).knowledgeTime);
     for (const row of call.rows) {
       const ref = entityReference(row);
       if (!ref) continue;
+      if (hasFilter) {
+        if (!grounded.has(ref.type)) grounded.set(ref.type, new Set());
+        grounded.get(ref.type)!.add(ref.key);
+      }
       if (scoped || mentioned(ref.key) || mentioned(ref.title)) allow(ref.type, ref.key);
       // A syntactically valid sibling can be the only row returned. Its identifier family
       // still lets us compare the explicit key without guessing the domain from a prefix.
@@ -66,8 +83,31 @@ export function checkAnswerSubjects(answer: Submission, calls: readonly CallReco
   for (const call of successful) {
     if (call.tool !== "traverse_link") continue;
     const start = record(call.arguments.object);
-    if (!start || !expected.get(String(start.objectType))?.has(String(start.primaryKey))) continue;
-    for (const row of call.rows) { const ref = entityReference(row); if (ref) allow(ref.type, ref.key); }
+    if (!start) continue;
+    const sourceType = String(start.objectType), sourceKey = String(start.primaryKey);
+    const fromQuestion = expected.get(sourceType)?.has(sourceKey);
+    if (!fromQuestion && !grounded.get(sourceType)?.has(sourceKey)) continue;
+    for (const row of call.rows) {
+      const ref = entityReference(row);
+      if (!ref) continue;
+      if (fromQuestion) allow(ref.type, ref.key);
+      if (!grounded.has(ref.type)) grounded.set(ref.type, new Set());
+      grounded.get(ref.type)!.add(ref.key);
+    }
+  }
+  for (const source of answer.sources) {
+    const page = successful.find(c => c.id === source.call);
+    if (!page || page.tool !== "search_objects") continue;
+    const type = String(page.arguments.objectType);
+    const known = grounded.get(type);
+    if (!known?.size) continue;
+    const filter = record(page.arguments.query)?.filter;
+    // Independent business queries can establish distinct subjects in a comparison.
+    if (businessFilter(filter, propertyRoles(types.get(type) ?? {}).knowledgeTime)) continue;
+    const rows = source.rows ? source.rows.map(index => page.rows[index]) : page.rows;
+    if (rows.some(row => row?.primaryKey != null && !known.has(String(row.primaryKey)) &&
+        !expected.get(type)?.has(String(row.primaryKey))))
+      return ["所引对象不在本轮按业务条件定位的结果中。请引用对应查询行，或用业务条件单独核实新对象。"];
   }
   return selectedSubjects(answer, calls).some(ref => expected.has(ref.type) && !expected.get(ref.type)!.has(ref.key))
     ? ["所引行与本题定位到的对象不一致。请按已确认的主键或关系重新读取，并引用对应的行。"] : [];

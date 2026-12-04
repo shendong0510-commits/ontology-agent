@@ -1,3 +1,4 @@
+import type { DayPeriod } from "./day-period.ts";
 import type { CallRecord } from "./ontology.ts";
 import type { Submission } from "./receipts.ts";
 import { propertyRoles } from "./roles.ts";
@@ -30,7 +31,7 @@ function references(value: unknown, type: string): string[] {
   return keys.concat(Object.values(item).flatMap(child => references(child, type)));
 }
 
-export function checkWindow(answer: Submission, calls: readonly CallRecord[], types: Map<string, Fields>): string[] {
+export function checkWindow(answer: Submission, calls: readonly CallRecord[], types: Map<string, Fields>, period?: DayPeriod): string[] {
   if (!("window" in answer)) return [];
   const window = answer.window;
   if (answer.mode !== "records" || !window || typeof window !== "object") return ["只有记录答卷可以声明时间窗。"];
@@ -41,19 +42,28 @@ export function checkWindow(answer: Submission, calls: readonly CallRecord[], ty
   if (!Array.isArray(doc?.properties) || window.property === propertyRoles(doc).knowledgeTime ||
       !doc.properties.some(p => p.apiName === window.property && obj(p.dataType)?.base === "timestamp"))
     return ["请填写当前类型可见的业务时间属性。"];
+  const localPeriod = period && window.lt && timestamp(window.gte) === timestamp(period.gte) && timestamp(until) === timestamp(period.lt);
+  if (period && (!localPeriod || (period.field && (period.field.objectType !== window.objectType || period.field.property !== window.property))))
+    return ["请采用本轮范围指引已定位的业务时段和对应的时间字段。"];
   const anchored = new Set<string>();
   const anchors = new Set<string>();
   for (const call of calls) {
     const args = call.arguments, query = obj(args.query);
     if (call.error || call.setup || call.nextCursor || call.truncated || args.cursor || query?.cursor) continue;
+    if (localPeriod && args.objectType === window.objectType && ["get_object", "search_objects"].includes(call.tool)) {
+      for (const row of call.rows) {
+        const actual = timestamp(obj(row.properties)?.[window.property]);
+        if (row.primaryKey != null && actual >= timestamp(window.gte) && actual < timestamp(until)) anchored.add(String(row.primaryKey));
+      }
+    }
     let conditions: Fields[];
     if (call.tool === "search_objects" && args.objectType === window.objectType) conditions = predicates(query?.filter);
     else if (call.tool === "query_ontology" && args.type === window.objectType && Array.isArray(args.where))
       conditions = args.where.filter(c => (!c.type || c.type === args.type) && !c.via?.length);
     else continue;
     const same = conditions.filter(c => c.property === window.property);
-    if (!same.some(c => ["gte", "gt"].includes(String(c.op)) && c.value === window.gte) ||
-        !same.some(c => c.op === (window.lt !== undefined ? "lt" : "lte") && c.value === until)) continue;
+    if (!same.some(c => c.op === "gte" && timestamp(c.value) === timestamp(window.gte)) ||
+        !same.some(c => c.op === (window.lt !== undefined ? "lt" : "lte") && timestamp(c.value) === timestamp(until))) continue;
     anchors.add(call.id);
     for (const row of call.rows) if (row.primaryKey != null) anchored.add(String(row.primaryKey));
   }
@@ -68,5 +78,24 @@ export function checkWindow(answer: Submission, calls: readonly CallRecord[], ty
       linked ||= keys.length > 0;
     }
   }
-  return anchors.size && linked ? [] : ["请按声明的对象类型、时间属性和起止值查询，并引用命中的对象。范围不明时请提交澄清。"];
+  return (anchors.size || anchored.size) && linked ? [] : ["请按声明的对象类型、时间属性和起止值查询，并引用命中的对象。范围不明时请提交澄清。"];
+}
+
+export function inferredPeriodWindow(answer: Submission, calls: readonly CallRecord[], types: Map<string, Fields>, period: DayPeriod) {
+  const fields = new Map<string, { objectType: string; property: string }>();
+  if (period.field) fields.set(period.field.objectType + "/" + period.field.property, period.field);
+  else for (const call of calls) {
+    if (call.tool !== "search_objects" || call.setup || call.error) continue;
+    const objectType = String(call.arguments.objectType), doc = types.get(objectType);
+    for (const p of predicates(obj(call.arguments.query)?.filter)) {
+      if (p.op !== "gte" || timestamp(p.value) !== timestamp(period.gte) || !Array.isArray(doc?.properties) ||
+          !doc.properties.some(field => field.apiName === p.property && field.dataType?.base === "timestamp")) continue;
+      const property = String(p.property);
+      fields.set(objectType + "/" + property, { objectType, property });
+    }
+  }
+  for (const field of fields.values()) {
+    const window = { ...field, gte: period.gte, lt: period.lt };
+    if (answer.mode === "records" && !checkWindow({ ...answer, window }, calls, types, period).length) return window;
+  }
 }

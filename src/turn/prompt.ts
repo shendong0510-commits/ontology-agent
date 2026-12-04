@@ -1,3 +1,4 @@
+import type { DayPeriod } from "../day-period.ts";
 import type { ScopeGuidance } from "../ontology.ts";
 import { vocabularyMatches } from "../grounding.ts";
 import { shown } from "../receipts.ts";
@@ -9,6 +10,7 @@ type PromptInput = Pick<TurnContext, "prior" | "currentMemory" | "candidates" | 
   layout: CatalogLayout;
   question: string;
   anchors?: readonly unknown[];
+  period?: DayPeriod;
   guidance?: ScopeGuidance;
   tz: string;
   asOf: string;
@@ -34,7 +36,7 @@ export function promptLayers(input: PromptInput) {
     "只有用户询问怎么处理、要不要采取某项操作时才调用 preview_action。先用 describe_ontology 的 kind=actionType 查可用行动和参数，依据当前事实填写。答卷 action.call 引用预览，sources 引用支持判断的查询或预览回执。不得声称已经执行。",
     "按用户本轮真正想做的事选择路径。纯问候、致谢、告别、了解能力或询问如何查看凭证时，直接用 submit_answer 提交 mode=conversation、act、language 和空 sources，不查业务数据。中文用 zh，英文用 en。和业务无关的请求用 offTopic 说明服务范围。",
     "问句中只要还在查具体业务，就处理完整的业务请求，即便以问好、致谢开头。按意思把口语和同义说法对应到目录中的对象、关系和函数，不要求用户照示例措辞。对象有歧义先澄清。",
-    "按名称或编号找具体对象，先把完整原词交给 resolve_object。唯一 exact 或 prefix 时用返回的主键继续查数。similar 或多项 exact 先提交 clarify，reason 为需要明确对象，sources 只列该 call，rows 原样填候选的 row。narrow 请用户补充范围。missing 时可用原编号精确查业务编号字段，或引用空结果。选择候选后按其完整主键重新读取。多个条件联合定位一条明细时仍用 query_ontology。",
+    "按名称或编号找具体对象，先把完整原词交给 resolve_object。唯一 exact、prefix 或 contains 时用返回的主键继续查数。similar 或多项 exact 先提交 clarify，reason 为需要明确对象，sources 只列该 call，rows 原样填候选的 row。narrow 请用户补充范围。missing 时可用原编号精确查业务编号字段，或引用空结果。选择候选后按其完整主键重新读取。多个条件联合定位一条明细时仍用 query_ontology。",
     "优先用与问题匹配的业务函数计算。函数对象入参先用 resolve_object 核对。按名称匹配不到时，可用目录和关系查询定位，拿不准就澄清。业务主体未指定但用户明确要看全部时，枚举全部获准主体并逐个查询。",
     "关联查数、组合定位和查原始明细优先用 query_ontology。where 每项写条件所属类型、property、value。多个条件可分别属于不同类型；程序按目录连接。组合查询唯一命中可直接作函数入参。分别保留数量、单位和业务发生时刻。用户问实际几次及每次多少时要查逐笔记录。按历史时点只使用当时已同步且已经发生的实际记录；计划或预计时间可以在未来。",
     "按关联对象汇总时，从目录确认单值关系的访问名，用一次 aggregate_objects，query.groupBy 填 {via,property}，query.evidence.sample 指定最多 20 个成员。引用该聚合的组键、数值和样本。",
@@ -42,11 +44,12 @@ export function promptLayers(input: PromptInput) {
     "时点使用明确的带时区时间。查询时点尚未指定且问题依赖当前状态时，请澄清。当问句给出不同历史时点应传入对应 asOf。",
     '提交示例 {"mode":"records","sources":[{"call":"c4"}]}。把示例编号换成足以回答本题的实际查询编号。每次查询只引用一次，程序会按行展示。函数已返回原始凭证或对象引用时，直接引用函数。默认省略 fields，展示结论与凭证。空结果也引用实际查询。clarify 的候选只引用真实检索结果。',
     "用户同时问整组次数与各行明细时，在同一来源上用 countDistinct 指定能标识一次业务的单号字段，程序跨行、跨页去重。",
-    "问题用时段或钟点限定范围时，填写 window，起止值与同一时间字段的查询条件一致。时段说法不确定时提交 clarify，reason 为需补充业务条件。",
+    "问题用时段或钟点限定范围时，填写 window，起止值与同一时间字段的查询条件一致。按范围指引换算时段，优先使用本轮已换算的起止值。范围没有约定且边界影响答案，或时段内仍有多批无法区分时才澄清。",
     input.web ? buildWebGuide() : "",
   ].filter(Boolean).join("\n");
   const vocabulary = layout.tier === "full" ? vocabularyMatches(catalog, question) : [];
   const round = [
+    input.period ? "范围内已换算的业务时间条件（含起不含止）：" + JSON.stringify(input.period) : "",
     vocabulary.length ? "本轮原话命中的已发布类型或属性名称及别名。重名按对象角色区分：" + JSON.stringify(vocabulary) : "",
     input.anchors?.length ? "预检索候选，未经确认。需要核实的对象须重新读取。\n" + JSON.stringify(input.anchors) : "",
     prior.length ? "上一轮确认的对象（继续使用须重新读取）：" + JSON.stringify(prior) : "",

@@ -1,10 +1,11 @@
+import type { DayPeriod } from "../day-period.ts";
 import { actionFromReceipt } from "../action-preview.ts";
 import type { ask } from "../agent.ts";
 import type { CallRecord } from "../ontology.ts";
 import { checkRequestedIds, clarificationFor } from "../grounding.ts";
 import { checkSources, conversationActs, type Entity, type Submission } from "../receipts.ts";
 import { checkAnswerSubjects } from "../subjects.ts";
-import { checkWindow, windowSchema } from "../window.ts";
+import { checkWindow, inferredPeriodWindow, windowSchema } from "../window.ts";
 import { checkHighlights, highlightSchema, type WebSubmission } from "../web-receipts.ts";
 import { rec, type Fields, type Session } from "./guards.ts";
 import type { TurnContext } from "./memory.ts";
@@ -63,7 +64,7 @@ export const webAnswerSchema = { ...answerSchema, properties: { ...answerSchema.
 
 export function verifySubmission(candidate: unknown, calls: readonly CallRecord[], context: {
   question: string; types: Map<string, Fields>; zone: string; ambiguousReads: ReadonlySet<string>;
-  web?: boolean; prior?: readonly Pick<Entity, "type" | "key">[];
+  web?: boolean; prior?: readonly Pick<Entity, "type" | "key">[]; located?: readonly Entity[]; period?: DayPeriod;
 }) {
   const ref = rec(candidate)?.action;
   if (ref !== undefined && (rec(candidate)?.mode === "conversation" || typeof rec(ref)?.call !== "string" ||
@@ -74,8 +75,8 @@ export function verifySubmission(candidate: unknown, calls: readonly CallRecord[
   if (!errors.length && answer.mode === "clarify" && answer.reason === "需要明确对象" && context.ambiguousReads.size &&
       !answer.sources.some(s => context.ambiguousReads.has(s.call))) errors.push("请引用本轮需要确认的候选记录。");
   if (!errors.length) errors.push(...checkRequestedIds(answer, calls, context.types, context.question));
-  if (!errors.length) errors.push(...checkAnswerSubjects(answer, calls, context.types, context.question, context.prior));
-  const windowErrors = errors.length ? [] : checkWindow(answer, calls, context.types);
+  if (!errors.length) errors.push(...checkAnswerSubjects(answer, calls, context.types, context.question, context.prior, context.located));
+  const windowErrors = errors.length ? [] : checkWindow(answer, calls, context.types, context.period);
   errors.push(...windowErrors);
   if (!errors.length && answer.mode === "records" && answer.sources.some(s => context.ambiguousReads.has(s.call)))
     errors.push("相近名称或重名的候选页只用于澄清。请重新按已确认的对象读取业务事实。");
@@ -84,7 +85,7 @@ export function verifySubmission(candidate: unknown, calls: readonly CallRecord[
 }
 
 export function turnVerification(
-  session: Session, turn: TurnContext, resolution: ReturnType<typeof createResolver>, tz: string, web?: boolean,
+  session: Session, turn: TurnContext, resolution: ReturnType<typeof createResolver>, tz: string, web?: boolean, period?: DayPeriod,
 ): Required<Pick<Parameters<typeof ask>[0], "pendingClarification" | "verify">> {
   const { currentMemory, task, typeDocs, chosen, prior } = turn;
   const { pendingMentions, ambiguousReads } = resolution;
@@ -93,13 +94,19 @@ export function turnVerification(
     pendingClarification: draft => {
       const names = clarificationFor(pendingMentions.values());
       if (names) return names;
-      if (windowRejected && draft === undefined) return { mode: "clarify", reason: "需补充业务条件", sources: [] };
-      if (windowRejected && rec(draft)?.mode === "records" && !checkSources(draft, session.calls, task).length &&
-          checkWindow(draft as Submission, session.calls, typeDocs).length)
+      if (period && rec(draft)?.mode === "records" && Array.isArray(rec(draft)?.sources) &&
+          !checkSources(draft, session.calls, task).length && (!rec(draft)?.window || checkWindow(draft as Submission, session.calls, typeDocs, period).length)) {
+        const window = inferredPeriodWindow(draft as WebSubmission, session.calls, typeDocs, period);
+        if (window) return { ...draft as WebSubmission, window };
+      }
+      if (!period && windowRejected && draft === undefined) return { mode: "clarify", reason: "需补充业务条件", sources: [] };
+      if (!period && windowRejected && rec(draft)?.mode === "records" && !checkSources(draft, session.calls, task).length &&
+          checkWindow(draft as Submission, session.calls, typeDocs, period).length)
         return { mode: "clarify", reason: "需补充业务条件", sources: [] };
     },
     verify: (candidate, calls) => {
-      const checked = verifySubmission(candidate, calls, { question: task, types: typeDocs, zone: tz, ambiguousReads, web,
+      const checked = verifySubmission(candidate, calls, { question: task, types: typeDocs, zone: tz, ambiguousReads, web, period,
+        located: [...resolution.mentions.values()].filter(m => m.nameMatch && m.candidates.length === 1).map(m => m.candidates[0]),
         prior: chosen ? [chosen] : currentMemory?.subjects ?? prior });
       windowRejected ||= checked.windowRejected;
       return checked.errors;

@@ -8,10 +8,11 @@ type Match = Entity & { row: number };
 export interface Resolution {
   type: string;
   term: string;
-  status: "exact" | "prefix" | "similar" | "missing" | "narrow";
+  status: "exact" | "prefix" | "contains" | "similar" | "missing" | "narrow";
   call: string;
   exactCall: string;
   candidateCall?: string;
+  nameMatch?: boolean;
   candidates: Match[];
 }
 
@@ -66,20 +67,29 @@ function completePrefix(term: string, matched: string): boolean {
 export async function resolveMention(session: Session, doc: Fields, term: string, signal?: AbortSignal): Promise<Resolution> {
   const type = String(doc.apiName);
   const { entry } = await session.lookup("find_objects", { objectType: type, text: term, limit: choiceLimit }, signal);
-  const result = (status: Resolution["status"], candidates: Match[] = []): Resolution => ({
+  const result = (status: Resolution["status"], candidates: Match[] = [], nameMatch = false): Resolution => ({
     type, term, status, candidates, call: entry.id, exactCall: entry.id,
-    ...(entry.rows.length > 0 && { candidateCall: entry.id }),
+    ...(entry.rows.length > 0 && { candidateCall: entry.id }), ...(nameMatch && { nameMatch }),
   });
   if (entry.truncated || entry.exhaustive === false || entry.rows.length > choiceLimit) return result("narrow");
   const hits = entry.rows.flatMap((row, i) => {
     const entity = entityReference({ ...row, objectType: type });
-    return entity ? [{ match: row.match, text: String(row.matchedText), entity: { ...entity, row: i } }] : [];
+    const field = (Array.isArray(doc.properties) ? doc.properties as Fields[] : []).find(p => p.apiName === row.matchedProperty);
+    const name = field?.semanticRole === "name" || (typeof row.matchedProperty === "string" &&
+      row.matchedProperty === doc.titleProperty && row.matchedProperty !== doc.primaryKey &&
+      field?.semanticRole !== "identifier" && field?.semanticRole !== "sourceRecordId");
+    return entity ? [{ match: row.match, name, text: String(row.matchedText), entity: { ...entity, row: i } }] : [];
   });
   if (!hits.length) return result("missing");
   const exact = hits.filter(hit => hit.match === "exact");
-  if (exact.length) return result(exact.length === 1 ? "exact" : "similar", exact.map(hit => hit.entity));
+  if (exact.length && (hits.length === 1 || exact.every(hit => !hit.name)))
+    return result(exact.length === 1 ? "exact" : "similar", exact.map(hit => hit.entity), exact.length === 1 && exact[0].name);
+  const [only] = hits;
+  if (hits.length === 1 && only.name && (only.match === "prefix" || only.match === "contains"))
+    return result(only.match, [only.entity], true);
   const prefixes = hits.filter(hit => hit.match === "prefix");
-  if (prefixes.length === 1 && completePrefix(term, prefixes[0].text)) return result("prefix", [prefixes[0].entity]);
+  if (!exact.length && prefixes.length === 1 && !prefixes[0].name && completePrefix(term, prefixes[0].text))
+    return result("prefix", [prefixes[0].entity]);
   return result("similar", hits.map(hit => hit.entity));
 }
 

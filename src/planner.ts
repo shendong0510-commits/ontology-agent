@@ -1,3 +1,4 @@
+import type { DayPeriod } from "./day-period.ts";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import type { openOntology } from "./ontology.ts";
 
@@ -122,7 +123,7 @@ async function fitFilter(session: Session, types: Map<string, Fields>, edges: Ma
   return result.length === 1 ? result[0] : { all: result };
 }
 
-export function createQueryTool(session: Session, onUnique: (type: string, row: Fields) => void): AgentTool {
+export function createQueryTool(session: Session, onUnique: (type: string, row: Fields) => void, period?: DayPeriod): AgentTool {
   const types = new Map(session.catalog.map(t => [String(t.apiName), t]));
   let edges: Map<string, Edge[]> | undefined;
   const condition = { type: "object", required: ["property", "value"], additionalProperties: false, properties: {
@@ -152,7 +153,16 @@ export function createQueryTool(session: Session, onUnique: (type: string, row: 
       const doc = types.get(args.type);
       if (args.select?.some(p => !doc || !fields(doc).has(p))) throw new Error("投影字段须来自目标类型。");
       const index = edges ?? new Map<string, Edge[]>();
-      const planned = planFilter(types, index, args.type, args.where);
+      const where = [...args.where];
+      if (period?.field?.objectType === args.type) {
+        const property = period.field.property;
+        for (const [op, value] of [["gte", period.gte], ["lt", period.lt]]) {
+          if (!where.some(c => (!c.type || c.type === args.type) && !c.via?.length && c.property === property &&
+              c.op === op && typeof c.value === "string" && Date.parse(c.value) === Date.parse(value)))
+            where.push({ property, op, value });
+        }
+      }
+      const planned = planFilter(types, index, args.type, where);
       const filter = planned && await fitFilter(session, types, index, args.type, planned, signal);
       const query = { ...(filter && { filter }), ...(args.select && { select: args.select }), ...(args.cursor && { cursor: args.cursor }), pageSize: 50 };
       const found = await session.lookup("search_objects", { objectType: args.type, query }, signal);

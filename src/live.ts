@@ -4,6 +4,8 @@ import { createInterface } from "node:readline/promises";
 import { stdin, stdout } from "node:process";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
+import { resolveDayPeriod } from "./day-period.ts";
+import { answerContext } from "./answer-context.ts";
 import { ask } from "./agent.ts";
 import { configuredModel, selectModel } from "./model.ts";
 import { runsRoot } from "./run-directory.ts";
@@ -39,14 +41,15 @@ export async function runTurn(question: string, input: Options, memory?: Working
       throw new Error("所选模型不支持这个推理等级。");
     const tz = input["time-zone"] ?? "UTC";
     const turn = prepareTurn(session, question, memory);
+    const period = resolveDayPeriod(turn.task, session.asOf, tz, session.guidance, session.catalog);
     const scopeFingerprint = session.readContext?.scopeFingerprint;
     const resolution = createResolver(session, turn);
     const planner = session.tools.some(tool => tool.name === "search_objects")
-      ? createQueryTool(session, resolution.confirmRow) : undefined;
+      ? createQueryTool(session, resolution.confirmRow, period) : undefined;
     const layout = catalogLayout(session.catalog);
     const anchors = await prefetch(session, question);
     const instructions = buildInstructions({
-      ...turn, catalog: session.catalog, guidance: session.guidance, layout, question: turn.task, anchors: anchors.hints,
+      ...turn, catalog: session.catalog, guidance: session.guidance, layout, question: turn.task, anchors: anchors.hints, period,
       tz, asOf: session.asOf, web: input.web,
     });
     let presentation: ReturnType<typeof presentWeb> | undefined;
@@ -65,10 +68,13 @@ export async function runTurn(question: string, input: Options, memory?: Working
       calls: session.calls,
       thinkingLevel: effort,
       stopRequested: session.failure,
-      ...turnVerification(session, turn, resolution, tz, input.web),
+      ...turnVerification(session, turn, resolution, tz, input.web, period),
       renderer: (answer) => {
-        if (!input.web) return renderReceipts(answer as unknown as Submission, session, tz);
-        presentation = presentWeb(answer as unknown as WebSubmission, session, tz, [...resolution.mentions.values()], !!input.onProgress);
+        const mentions = [...resolution.mentions.values()];
+        const draft = answer as unknown as WebSubmission;
+        const context = answerContext(draft, session.calls, mentions, period, tz);
+        if (!input.web) return [context.message, renderReceipts(draft, session, tz)].filter(Boolean).join("\n\n");
+        presentation = presentWeb(draft, session, tz, mentions, !!input.onProgress, context);
         return presentation.message;
       },
     });
