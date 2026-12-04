@@ -5,6 +5,7 @@ import { stdin, stdout } from "node:process";
 import type { AgentTool, ThinkingLevel } from "@earendil-works/pi-agent-core";
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import { ask } from "./agent.ts";
+import { checkAnswerSubjects, selectedSubjects } from "./subjects.ts";
 import { configuredModel, selectModel } from "./model.ts";
 import { runsRoot } from "./run-directory.ts";
 import { openOntology, type CallRecord } from "./ontology.ts";
@@ -30,6 +31,7 @@ type Options = { model?: string; reasoningEffort?: ThinkingLevel; "as-of"?: stri
 export interface WorkingMemory {
   stamp: string;
   entities: Entity[];
+  subjects?: Pick<Entity, "type" | "key">[];
   candidates?: Entity[];
   asOf: string;
   lastQueryAt?: string;
@@ -86,11 +88,12 @@ export const webAnswerSchema = { ...answerSchema, properties: { ...answerSchema.
 
 export function verifySubmission(candidate: unknown, calls: readonly CallRecord[], context: {
   question: string; types: Map<string, Fields>; zone: string; ambiguousReads: ReadonlySet<string>;
-  clock?: ReturnType<typeof comparisonClock>; web?: boolean;
+  clock?: ReturnType<typeof comparisonClock>; web?: boolean; prior?: readonly Pick<Entity, "type" | "key">[];
 }) {
   const errors = checkSources(candidate, calls, context.question);
   const answer = candidate as WebSubmission;
   if (!errors.length) errors.push(...checkRequestedIds(answer, calls, context.types, context.question));
+  if (!errors.length) errors.push(...checkAnswerSubjects(answer, calls, context.types, context.question, context.prior));
   const windowErrors = !errors.length && context.clock
     ? checkComparisonClock(answer, calls, context.types, context.clock, context.zone) : [];
   errors.push(...windowErrors);
@@ -332,7 +335,8 @@ export async function runTurn(question: string, input: Options, memory?: Working
           return { mode: "clarify", reason: "需补充业务条件", sources: [] };
       },
       verify: (candidate, calls) => {
-        const checked = verifySubmission(candidate, calls, { question: task, types: typeDocs, zone: tz, clock, ambiguousReads, web: input.web });
+        const checked = verifySubmission(candidate, calls, { question: task, types: typeDocs, zone: tz, clock, ambiguousReads, web: input.web,
+          prior: chosen ? [chosen] : currentMemory?.subjects ?? prior });
         windowRejected ||= checked.windowRejected;
         return checked.errors;
       },
@@ -377,6 +381,7 @@ export async function runTurn(question: string, input: Options, memory?: Working
       }
       nextMemory = {
         stamp: signature, asOf: session.asOf, entities: [...confirmed.values()].slice(-32),
+        subjects: submission ? selectedSubjects(submission, session.calls).slice(-32) : [],
         lastQuestion: question, lastQueryAt: lastQueryAt ?? currentMemory?.lastQueryAt,
         candidates: submission ? pending : currentMemory?.candidates,
         pendingQuestion: submission?.mode === "clarify" ? (currentMemory?.pendingQuestion ?? question) : undefined,

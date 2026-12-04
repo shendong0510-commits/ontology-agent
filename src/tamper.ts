@@ -55,7 +55,7 @@ async function read(session: Session, planner: ReturnType<typeof createQueryTool
 async function referenceTurn(session: Session, q: Question, plan: Reference, previous?: {type: string; key: string}) {
   const planner = createQueryTool(session, () => {});
   const context: CheckContext = { question: q.question, zone: q.timeZone, clock: comparisonClock(q.question), web: true,
-    types: new Map(session.catalog.map(doc => [String(doc.apiName), doc])), ambiguousReads: new Set() };
+    types: new Map(session.catalog.map(doc => [String(doc.apiName), doc])), prior: previous ? [previous] : [], ambiguousReads: new Set() };
   const doc = "type" in plan ? context.types.get(plan.type) : undefined;
   let submission: WebSubmission;
   let identity: typeof previous;
