@@ -1,3 +1,4 @@
+import { provenance, rolesOf, type PropertyRoles } from "./roles.ts";
 import type { CallRecord, openOntology } from "./ontology.ts";
 import { clarificationCandidates, conversationMessage, distinctCount, receiptLabels, shown, type Submission } from "./receipts.ts";
 import type { Resolution } from "./grounding.ts";
@@ -29,17 +30,8 @@ export function checkHighlights(answer: WebSubmission, calls: readonly CallRecor
   return [];
 }
 
-function original(row: Fields): Source[] {
-  const props = record(row.properties) ?? row;
-  if (typeof props.sourceSystem !== "string" || typeof props.sourceRecordId !== "string") return [];
-  const occurred = props.occurredAt ?? props.receivedAt ?? props.readyAt;
-  return [{ system: props.sourceSystem, recordId: props.sourceRecordId,
-    ...(typeof occurred === "string" && { occurredAt: occurred }),
-    ...(typeof props.ingestedAt === "string" && { ingestedAt: props.ingestedAt }) }];
-}
-
-function originals(row: Fields, known: Map<string, Source>) {
-  const raw = original(row);
+function originals(row: Fields, known: Map<string, Source>, roles?: PropertyRoles) {
+  const raw = provenance(record(row.properties) ?? row, roles);
   if (!Array.isArray(row.sourceRecords)) return raw;
   for (const ref of row.sourceRecords) {
     if (typeof ref !== "string") continue;
@@ -87,9 +79,10 @@ export function presentWeb(answer: WebSubmission, s: Session, tz: string, mentio
   const steps = s.calls.filter(c => !c.setup && !["get_type", "describe_ontology"].includes(c.tool)).map(c => ({
     label: receiptLabels(s, c).title, summary: c.error ? "本次查询未完成" : `查到 ${c.total ?? c.rows.length} 条记录`, failed: !!c.error,
   }));
+  const roles = rolesOf(s.catalog);
   const known = new Map<string, Source>();
   for (const c of s.calls) if (!c.setup && !c.error) for (const row of c.rows)
-    for (const src of original(row)) known.set(src.system + " | " + src.recordId, src);
+    for (const src of provenance(record(row.properties) ?? row, roles.get(String(row.objectType)))) known.set(src.system + " | " + src.recordId, src);
   const evidence: { ref: string; title: string; record: string; sources: Source[]; tool: string; requestId?: string;
     fields: { label: string; value: string }[]; object?: ReturnType<typeof objectLink> }[] = [];
   const facts = new Map<string, Map<string, string>>();
@@ -127,7 +120,7 @@ export function presentWeb(answer: WebSubmission, s: Session, tz: string, mentio
         Object.values(row).map(record).find(v => typeof v?.objectType === "string" && v.primaryKey != null)?.primaryKey;
       evidence.push({ ref, title, tool: c.tool, requestId: c.requestId,
         record: identity ? String(identity) : title + " · 第 " + (i + 1) + " 条",
-        sources: originals(row, known), fields, ...(obj && { object: obj }) });
+        sources: originals(row, known, roles.get(String(row.objectType))), fields, ...(obj && { object: obj }) });
     }
   }
   if (answer.mode === "clarify") {

@@ -1,4 +1,5 @@
 import type { CallRecord, openOntology } from "./ontology.ts";
+import { propertyRoles } from "./roles.ts";
 import { knowledgeCutoff } from "./planner.ts";
 import { entityReference, type Entity, type Submission } from "./receipts.ts";
 
@@ -150,7 +151,7 @@ function equalities(call: CallRecord, doc: Fields) {
   if (call.tool !== "search_objects") return [];
   const filter = obj(obj(call.arguments.query)?.filter);
   const parts: unknown[] = Array.isArray(filter?.all) ? filter.all : [filter];
-  const identities = parts.map(obj).filter(p => !(p?.property === "ingestedAt" && p.op === "lte"));
+  const identities = parts.map(obj).filter(p => !(p?.property === propertyRoles(doc).knowledgeTime && p?.op === "lte"));
   if (identities.length !== 1) return [];
   const group = identities[0];
   const predicates = (Array.isArray(group?.any) ? group.any : [group]).map(obj);

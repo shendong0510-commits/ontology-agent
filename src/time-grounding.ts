@@ -1,3 +1,4 @@
+import { propertyRoles } from "./roles.ts";
 import type { CallRecord } from "./ontology.ts";
 import type { Submission } from "./receipts.ts";
 
@@ -53,7 +54,7 @@ export function checkComparisonClock(answer: Submission, calls: readonly CallRec
     if (call.error || call.setup || call.tool !== "search_objects" || call.nextCursor || obj(call.arguments.query)?.cursor || !Array.isArray(props)) continue;
     const predicates = directPredicates(obj(call.arguments.query)?.filter);
     const bounded = predicates.some(lo => {
-      if (lo.op !== "gte" && lo.op !== "gt" || typeof lo.value !== "string" || lo.property === "ingestedAt") return false;
+      if (lo.op !== "gte" && lo.op !== "gt" || typeof lo.value !== "string" || lo.property === propertyRoles(doc).knowledgeTime) return false;
       if (!props.some((p: Fields) => p.apiName === lo.property && obj(p.dataType)?.base === "timestamp")) return false;
       return predicates.some(hi => (hi.op === "lt" || hi.op === "lte") && hi.property === lo.property &&
         typeof hi.value === "string" && boundsMatch(String(lo.value), hi.value, clock, format));

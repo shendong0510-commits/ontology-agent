@@ -11,7 +11,10 @@ function call(id: string, tool: string, rows: Record<string, unknown>[]): CallRe
 }
 function makeSession(calls: CallRecord[]) {
   return { profile: "demo", calls, asOf: "2026-12-02T06:00:00Z",
-    catalog: [{ apiName: "Visit", displayName: "签到", primaryKey: "eventId", properties: [] }],
+    catalog: [{ apiName: "Visit", displayName: "签到", primaryKey: "eventId", properties: [
+      { apiName: "origin", semanticRole: "sourceSystem" }, { apiName: "docNo", semanticRole: "sourceRecordId" },
+      { apiName: "happenedAt", semanticRole: "occurredAt" }, { apiName: "loggedAt", semanticRole: "knowledgeTime" },
+    ] }],
     definitions: [{ name: "fn_Timing", title: "偏差核实", outputSchema: { properties: { data: { properties: { rows: {
       items: { properties: { stage: { title: "晚点环节" }, difference: { title: "签到相对预约的分钟差" },
         quantity: { title: "已清点数量，含待检件" }, status: { title: "清点状态" } } },
@@ -36,8 +39,8 @@ test("the web conclusion leads a context row and every highlighted value belongs
   const s = makeSession([call("c3", "search_objects", [{ objectType: "Visit", primaryKey: "N/2", properties: { eventId: "N/2" } }]),
     call("c4", "fn_Timing", [{ stage: "提货", difference: 32, sourceRecords: ["APP | E1", "PLAN | P2"] }]),
     call("c5", "search_objects", [
-      { objectType: "Visit", primaryKey: "wrong", properties: { sourceSystem: "APP", sourceRecordId: "E0" } },
-      { objectType: "Visit", primaryKey: "N/2", properties: { sourceSystem: "APP", sourceRecordId: "E1", occurredAt: "2026-12-01T23:52:00Z", ingestedAt: "2026-12-01T23:53:00Z" } },
+      { objectType: "Visit", primaryKey: "wrong", properties: { origin: "APP", docNo: "E0" } },
+      { objectType: "Visit", primaryKey: "N/2", properties: { origin: "APP", docNo: "E1", happenedAt: "2026-12-01T23:52:00Z", loggedAt: "2026-12-01T23:53:00Z" } },
     ])]);
   const answer: WebSubmission = { mode: "records", sources: [{ call: "c3" }, { call: "c4", fields: ["stage", "difference"] }, { call: "c5", rows: [1] }],
     highlights: [{ call: "c3", row: 0, fields: ["eventId"] }, { call: "c4", row: 0, fields: ["stage", "difference"] }] };

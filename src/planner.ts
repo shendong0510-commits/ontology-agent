@@ -1,3 +1,4 @@
+import { propertyRoles } from "./roles.ts";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import type { openOntology } from "./ontology.ts";
 
@@ -77,8 +78,8 @@ function leaf(p: Fields | undefined, condition: Condition) {
 }
 
 export function knowledgeCutoff(doc: Fields | undefined, at: string) {
-  const p = doc && fields(doc).get("ingestedAt");
-  if (at && dict(p?.dataType)?.base === "timestamp") return { property: "ingestedAt", op: "lte", value: new Date(at).toISOString() };
+  const field = propertyRoles(doc).knowledgeTime;
+  if (at && field) return { property: field, op: "lte", value: new Date(at).toISOString() };
 }
 const branch = (type: string): Branch => ({ type, predicates: [], children: new Map() });
 export function planFilter(types: Map<string, Fields>, edges: Map<string, Edge[]>, start: string, conditions: Condition[], at: string) {

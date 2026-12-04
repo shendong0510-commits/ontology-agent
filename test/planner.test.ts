@@ -5,7 +5,7 @@ import type { openOntology } from "../src/ontology.ts";
 
 const prop = (apiName: string, base = "string") => ({ apiName, dataType: { base, array: false } });
 const types = new Map(["Transfer", "Location", "Region"].map(apiName => [apiName, { apiName, primaryKey: "code",
-  properties: [prop("code"), prop("name"), prop("ingestedAt", "timestamp"), prop("amount", "decimal")] }]));
+  properties: [prop("code"), prop("name"), { ...prop("ingestedAt", "timestamp"), semanticRole: "knowledgeTime" }, prop("amount", "decimal")] }]));
 const link = (source: string, target: string, side: string, reverse: string) => ({
   source, target, sourceToTarget: { apiName: side }, targetToSource: { apiName: reverse },
 });

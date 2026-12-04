@@ -1,3 +1,4 @@
+import { rolesOf, voucherFields } from "./roles.ts";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import {
   McpClient, McpError, McpHttpError, McpTimeoutError, StreamableHttpTransport,
@@ -109,7 +110,7 @@ export async function openOntology(allowedTools: readonly string[] | "discover",
   let infrastructureFailure: string | undefined;
   let baseline: Fields | undefined;
   const dynamic = allowedTools === "discover";
-  const sourceFields = new Map<string, string[]>();
+  let roles = rolesOf([]);
 
   const request = async (entry: CallRecord, signal?: AbortSignal) => {
     const { tool: name, arguments: args, id } = entry;
@@ -133,7 +134,8 @@ export async function openOntology(allowedTools: readonly string[] | "discover",
         const raw = record(envelope?.data);
         const rows = raw && rowsOf(name, raw);
         if (dynamic && "asOf" in dataTime && dataTime.asOf && rows?.some(row => {
-          const ingested = record(row.properties)?.ingestedAt;
+          const field = roles.get(String(row.objectType ?? args.objectType))?.knowledgeTime;
+          const ingested = field && record(row.properties)?.[field];
           return typeof ingested === "string" && Date.parse(ingested) > Date.parse(dataTime.asOf!);
         })) error = "此页含业务时点之后入库的记录。请用 query_ontology 按截止时间读取。";
         else if (rows && !JSON.stringify(envelope).includes(token)) entry.rows = rows;
@@ -182,8 +184,8 @@ export async function openOntology(allowedTools: readonly string[] | "discover",
     if (infrastructureFailure) throw new Error(infrastructureFailure);
     signal?.throwIfAborted();
     const query = name === "search_objects" ? record(args.query) : undefined;
-    const provenance = sourceFields.get(String(args.objectType));
-    if (provenance && Array.isArray(query?.select) && query.select.length) {
+    const provenance = voucherFields(roles.get(String(args.objectType)));
+    if (provenance.length && Array.isArray(query?.select) && query.select.length) {
       // Projected reads still need their voucher when the user opens a row citation.
       const select = [...new Set([...query.select, ...provenance])];
       if (select.length <= 200) args = { ...args, query: { ...query, select } };
@@ -263,12 +265,7 @@ export async function openOntology(allowedTools: readonly string[] | "discover",
       }
       if (asOf && (!/(Z|[+-]\d{2}:\d{2})$/.test(asOf) || !Number.isFinite(Date.parse(asOf)))) throw new Error("业务时点须包含日期、时间和时区。");
     }
-    if (dynamic) for (const doc of catalog) {
-      if (!Array.isArray(doc.properties)) continue;
-      const visible = new Set(doc.properties.map(p => p.apiName));
-      if (visible.has("sourceSystem") && visible.has("sourceRecordId"))
-        sourceFields.set(String(doc.apiName), ["sourceSystem", "sourceRecordId", "ingestedAt", "occurredAt", "receivedAt", "readyAt"].filter(k => visible.has(k)));
-    }
+    if (dynamic) roles = rolesOf(catalog);
     const readContext = baseline;
     const tools: AgentTool[] = definitions.map(({ name, title, description, inputSchema, outputSchema }) => {
       const properties = record(inputSchema.properties);

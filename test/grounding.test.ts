@@ -12,7 +12,7 @@ const asset = {
     { apiName: "code", displayName: "编号", dataType: { base: "string" } },
     { apiName: "name", displayName: "名称", dataType: { base: "string" } },
     { apiName: "room", displayName: "所在区域", aliases: ["库区"], dataType: { base: "string" } },
-    { apiName: "ingestedAt", dataType: { base: "timestamp" } },
+    { apiName: "ingestedAt", semanticRole: "knowledgeTime", dataType: { base: "timestamp" } },
   ],
 };
 const types = new Map([[asset.apiName, asset]]);

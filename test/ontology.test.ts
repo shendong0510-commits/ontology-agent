@@ -71,7 +71,10 @@ async function mockOntology(t: TestContext, discovery = false, scopedCatalog = f
         : { items: [{ properties: { [dataTime.property]: time } }], total: 1, nextCursor: null },
       get_object: rawObject,
       describe_ontology: { items: [{ kind: "objectType", apiName: "Sample",
-        ...(scopedCatalog && { properties: ["code", "sourceSystem", "sourceRecordId", "ingestedAt"].map(apiName => ({ apiName })) }),
+        ...(scopedCatalog && { properties: [
+          { apiName: "code" }, { apiName: "origin", semanticRole: "sourceSystem" },
+          { apiName: "voucher", semanticRole: "sourceRecordId" }, { apiName: "loggedAt", semanticRole: "knowledgeTime" },
+        ] }),
       }], total: 1 },
     };
     const data = pages[params.name] ?? { rows: [{ quantity: "7", ...(discovery && !params.arguments.columns && { voucher: "V1" }) }], total: 1, nextCursor: "page-2" };
@@ -130,9 +133,9 @@ test("a presentation field choice cannot remove a source voucher from the platfo
 test("a projected object lookup carries only the original-record fields published for its type", async t => {
   const { ontology, inputs } = await mockOntology(t, true, true);
   try {
-    await ontology.lookup("search_objects", { objectType: "Sample", query: { select: ["code", "sourceSystem"] } });
+    await ontology.lookup("search_objects", { objectType: "Sample", query: { select: ["code", "origin"] } });
     assert.deepEqual(inputs.at(-1), { name: "search_objects", arguments: {
-      objectType: "Sample", query: { select: ["code", "sourceSystem", "sourceRecordId", "ingestedAt"] },
+      objectType: "Sample", query: { select: ["code", "origin", "voucher", "loggedAt"] },
     } });
     await ontology.lookup("search_objects", { objectType: "Other", query: { select: ["code"] } });
     assert.deepEqual(inputs.at(-1), { name: "search_objects", arguments: { objectType: "Other", query: { select: ["code"] } } });
@@ -140,9 +143,9 @@ test("a projected object lookup carries only the original-record fields publishe
 });
 
 test("raw detail ingested after a historical cutoff never enters the model response or a receipt", async t => {
-  const { ontology, rawObject } = await mockOntology(t, true);
+  const { ontology, rawObject } = await mockOntology(t, true, true);
   try {
-    Object.assign(rawObject.properties, { ingestedAt: "2030-07-01T11:01:00.000Z", note: "future-detail" });
+    Object.assign(rawObject.properties, { loggedAt: "2030-07-01T11:01:00.000Z", note: "future-detail" });
     const detail = ontology.tools.find(tool => tool.name === "get_object")!;
     const response = await detail.execute("q", { objectType: "Sample", primaryKey: "EX-1" });
     assert.doesNotMatch(JSON.stringify(response.content), /future-detail/);
