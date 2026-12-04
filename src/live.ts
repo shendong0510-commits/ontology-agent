@@ -7,7 +7,7 @@ import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import { ask } from "./agent.ts";
 import { configuredModel, selectModel } from "./model.ts";
 import { runsRoot } from "./run-directory.ts";
-import { openOntology } from "./ontology.ts";
+import { openOntology, type CallRecord } from "./ontology.ts";
 import { createQueryTool, knowledgeCutoff } from "./planner.ts";
 import { checkRequestedIds, clarificationFor, identifierEvidence, resolveMention, resolveType, vocabularyMatches, type Resolution } from "./grounding.ts";
 import { checkComparisonClock, comparisonClock } from "./time-grounding.ts";
@@ -81,6 +81,24 @@ const answerSchema = {
     reason: { enum: ["需要明确对象", "需要明确业务时点", "需补充业务条件"] },
   },
 };
+
+export const webAnswerSchema = { ...answerSchema, properties: { ...answerSchema.properties, highlights: highlightSchema } };
+
+export function verifySubmission(candidate: unknown, calls: readonly CallRecord[], context: {
+  question: string; types: Map<string, Fields>; zone: string; ambiguousReads: ReadonlySet<string>;
+  clock?: ReturnType<typeof comparisonClock>; web?: boolean;
+}) {
+  const errors = checkSources(candidate, calls, context.question);
+  const answer = candidate as WebSubmission;
+  if (!errors.length) errors.push(...checkRequestedIds(answer, calls, context.types, context.question));
+  const windowErrors = !errors.length && context.clock
+    ? checkComparisonClock(answer, calls, context.types, context.clock, context.zone) : [];
+  errors.push(...windowErrors);
+  if (!errors.length && answer.mode === "records" && answer.sources.some(s => context.ambiguousReads.has(s.call)))
+    errors.push("相近名称或重名的候选页只用于澄清。请重新按已确认的对象读取业务事实。");
+  if (!errors.length && context.web) errors.push(...checkHighlights(answer, calls));
+  return { errors, windowRejected: windowErrors.length > 0 };
+}
 
 function stamp(s: Session): string {
   return JSON.stringify([
@@ -291,7 +309,7 @@ export async function runTurn(question: string, input: Options, memory?: Working
     const result = await ask({
       question,
       instructions: instructions + (input.web ? "\n" + webGuide : ""),
-      answerSchema: input.web ? { ...answerSchema, properties: { ...answerSchema.properties, highlights: highlightSchema } } : answerSchema,
+      answerSchema: input.web ? webAnswerSchema : answerSchema,
       asOf: session.asOf || "需明确",
       timeZone: tz,
       ...model,
@@ -314,18 +332,9 @@ export async function runTurn(question: string, input: Options, memory?: Working
           return { mode: "clarify", reason: "需补充业务条件", sources: [] };
       },
       verify: (candidate, calls) => {
-        const errors = checkSources(candidate, calls, task);
-        const a = candidate as Submission;
-        if (!errors.length) errors.push(...checkRequestedIds(a, calls, typeDocs, task));
-        if (!errors.length && clock) {
-          const windowErrors = checkComparisonClock(a, calls, typeDocs, clock, tz);
-          if (windowErrors.length) windowRejected = true;
-          errors.push(...windowErrors);
-        }
-        if (!errors.length && a.mode === "records" && a.sources.some(s => ambiguousReads.has(s.call)))
-          errors.push("相近名称或重名的候选页只用于澄清。请重新按已确认的对象读取业务事实。");
-        if (!errors.length && input.web) errors.push(...checkHighlights(a as WebSubmission, calls));
-        return errors;
+        const checked = verifySubmission(candidate, calls, { question: task, types: typeDocs, zone: tz, clock, ambiguousReads, web: input.web });
+        windowRejected ||= checked.windowRejected;
+        return checked.errors;
       },
       renderer: (answer) => {
         if (!input.web) return renderReceipts(answer as unknown as Submission, session, tz);
@@ -414,7 +423,7 @@ export async function runLiveCli(command: string, question: string | undefined, 
     const record = {
       ...header,
       turn: ++index,
-      effort: "high",
+      effort: out.reasoningEffort ?? "default",
       calls,
       submission: result.answer,
       steps: result.steps,

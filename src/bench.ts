@@ -8,12 +8,13 @@ import { runsRoot } from "./run-directory.ts";
 
 type Options = Record<"questions" | "model" | "python" | "evaluationDir", string>
   & { repeat: number; maxCost: number; output?: string; content?: string; platformDir?: string; live?: boolean; cli?: string };
-type Question = { id: string; scenario?: string; split: string; question: string; asOf?: string; timeZone?: string; followUps?: string[] };
+type Question = { id: string; category?: string; scenario?: string; split: string; question: string; asOf?: string; timeZone?: string; followUps?: string[] };
 type Attempt = {
   repeat: number; runDir: string; status: "passed" | "failed" | "stopped";
   steps?: number; toolCalls?: number; mcpCalls?: number; estimatedCost?: number;
   invalidToolCalls?: number; mcpErrors?: number; totalTokens?: number; elapsedMs?: number; actualModel?: string;
   profile?: string; ontologyVersion?: number; effort?: string; asOf?: string;
+  checks?: Grade["checks"];
   failures: { item: string; reason: string }[];
 };
 type AskMetrics = Awaited<ReturnType<typeof import("./agent.ts").ask>>;
@@ -122,7 +123,7 @@ export async function runBenchmark(options: Options, run = invoke) {
         stage = estimatedCost > maxCost ? "budget" : "infrastructure";
         if (stage === "budget") throw new Error("记录的费用超出上限。");
         if (metrics.failureKind === "infrastructure" || metrics.failureKind === "model") throw new Error(metrics.failure ?? "平台或模型连接失败。");
-        if (!(code === 0 ? ["verified", ...(live ? ["clarification"] : [])] : ["unverified"]).includes(metrics.outcome))
+        if (!(code === 0 ? ["verified", ...(live ? ["clarification", "conversation"] : [])] : ["unverified"]).includes(metrics.outcome))
           throw new Error("问答退出码和运行记录不一致。");
         if (code === 1) {
           active.status = "failed";
@@ -134,6 +135,7 @@ export async function runBenchmark(options: Options, run = invoke) {
         const result = await python("grader.py", [question.id, ...files, ...bank, "--oracle", oracle], true);
         const grade: Grade = JSON.parse(result.stdout);
         if (result.code !== (grade.passed ? 0 : 1) || !Array.isArray(grade.checks)) throw new Error("判分内容和退出码不一致。");
+        active.checks = grade.checks;
         active.failures = grade.checks.filter(check => !check.passed).map(({ name, detail }) => ({ item: name, reason: detail }));
         active.status = grade.passed ? "passed" : "failed";
       }
@@ -143,7 +145,7 @@ export async function runBenchmark(options: Options, run = invoke) {
     active?.failures.push({ item: stage, reason: stopDetail });
   }
   const scored = results.map(({ question, attempts }) => ({
-    id: question.id, attempts, passed: attempts.length === repeat && attempts.every(item => item.status === "passed"),
+    id: question.id, category: question.category ?? "未分类", attempts, passed: attempts.length === repeat && attempts.every(item => item.status === "passed"),
   }));
   const report = {
     outcome: stopDetail === undefined ? "completed" : "stopped", stopReason: stopDetail === undefined ? null : stage, stopDetail,
@@ -151,6 +153,27 @@ export async function runBenchmark(options: Options, run = invoke) {
   };
   const reportFile = join(output, "report.json");
   await writeFile(reportFile, JSON.stringify(report, null, 2) + "\n", "utf8");
+  const all = scored.flatMap(q => q.attempts);
+  const timings = all.flatMap(a => a.elapsedMs === undefined ? [] : [a.elapsedMs]).sort((a, b) => a - b);
+  const timed = (p: number) => timings.length ? timings[Math.ceil(timings.length * p) - 1] + " ms" : "未测量";
+  const counted = all.filter(a => a.toolCalls !== undefined);
+  const lines = ["# Agent 问答评测", "", `题集 ${report.split}，模型 ${model}，通过 ${report.passedQuestions}/${scored.length} 题。`,
+    "", "| 题型 | 通过 / 总数 |", "| --- | ---: |"];
+  for (const category of new Set(scored.map(q => q.category))) {
+    const group = scored.filter(q => q.category === category);
+    lines.push(`| ${category} | ${group.filter(q => q.passed).length}/${group.length} |`);
+  }
+  lines.push("", "| 评分项 | 通过 / 已判分轮次 |", "| --- | ---: |");
+  const checks = all.flatMap(a => a.checks ?? []);
+  for (const name of new Set(checks.map(c => c.name))) {
+    const group = checks.filter(c => c.name === name);
+    lines.push(`| ${name} | ${group.filter(c => c.passed).length}/${group.length} |`);
+  }
+  lines.push("", `平均工具调用次数 ${counted.length ? (counted.reduce((n, a) => n + a.toolCalls!, 0) / counted.length).toFixed(2) : "未测量"}。`,
+    `端到端耗时 p50 ${timed(.50)}，p95 ${timed(.95)}。已记录的估算费用为 ${estimatedCost} 美元。`,
+    "离线篡改和调用轨迹见同一题集的 tamper 报告。此轮未测缓存命中率和消融差异。");
+  if (stopDetail) lines.push("", "停止原因：" + stopDetail);
+  await writeFile(join(output, "report.md"), lines.join("\n") + "\n", "utf8");
   return { report, reportFile };
 }
 if (import.meta.main) try {

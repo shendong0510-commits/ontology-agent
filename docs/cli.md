@@ -76,3 +76,14 @@ node src/bench.ts --questions "<题目目录>" --repeat 3 --model "fake/<本地�
 ```
 
 `--max-cost` 必填，真实模型要求正数。程序按已完成单次运行的用量估算费用，剩余额度不足已观察到的最高单次费用两倍时停止。首遍也可能超出预算。`--output` 可指定一个尚未创建的报告目录，省略时在系统临时目录生成。`report.json` 保留各题结果、工具或基础设施错误、用量和耗时。 [预算与判分测试](../test/bench.test.ts)
+
+
+### 离线核验
+
+平台仓库的 `examples/inbound-logistics-evaluation/run_baseline.py` 可以启动独立档案、签发临时消费令牌并运行参考查询。从已配置的测试档案直接运行时，提供消费 MCP 环境变量和只读判分用的 `ONTOLOGY_EVAL_WAREHOUSE`。
+
+```text
+node src/tamper.ts --questions "<题集目录>" --evaluation-dir "<平台评测目录>" --python "<平台 Python 解释器>" --output "<仓库外新目录>"
+```
+
+参考程序直接调用消费工具，使用网页相同的答卷核验和凭证渲染。报告列出原始答卷误拦数、每种可构造修改的拦截率，以及没有覆盖的轮次。真实模型用独立的 `bench.ts --live` 入口，只接收题目问句和查询时点。
