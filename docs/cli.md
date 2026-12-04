@@ -95,3 +95,5 @@ node src/tamper.ts --questions "<题集目录>" --evaluation-dir "<平台评测�
 ## 离线题目核对
 
 `src/tamper.ts` 的 `--questions` 接受平台入厂物流评测的开发集或保留集路径。对于 `v2/dev` 和 `v2/test`，参考程序根据数仓确定要查的对象，再通过消费 MCP 读取实际字段与函数结果。供应商准时票数由实际要货截止时间和到厂签到独立复算。用 `--verify-only` 可以核对题目和回执；完整启动命令见平台仓库的 `examples/inbound-logistics-evaluation/README.md`。
+
+关联汇总的 CLI 凭证会列出聚合调用、组键、指标和成员样本。看到“样本，非全部”时，可用返回的原始记录号核对示例成员，组的总数以 `objectCount` 为准。

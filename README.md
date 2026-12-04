@@ -2,7 +2,7 @@
 
 Ontology Agent 基于 Pi Agent Core，通过 [Ontology Platform](https://github.com/shendong0510-commits/ontology-platform) 的只读 MCP 查询业务对象、关系和函数。每条已核实的回答都带本轮查询的引用。打开网页里的引用，就能核对返回行，以及该行提供的来源系统和原始记录号。
 
-消费范围可发布领域指引。可见目录较大时，Agent 先按关键词找类型，再读取属性。每轮的预检索结果供定位，回答继续引用正式查询。[问答流程](docs/architecture.md)
+按关联对象汇总时，回答可展示该组的原始记录样本和完整性。消费范围可发布领域指引。可见目录较大时，Agent 先按关键词找类型，再读取属性。每轮的预检索结果供定位，回答继续引用正式查询。[问答流程](docs/architecture.md)
 
 > 一厂 上午要的车门线束，仓库收齐了吗？
 

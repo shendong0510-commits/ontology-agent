@@ -1,3 +1,4 @@
+import { groupReceipt } from "./aggregate-receipts.ts";
 import { provenance, rolesOf, type PropertyRoles } from "./roles.ts";
 import type { CallRecord, openOntology } from "./ontology.ts";
 import { clarificationCandidates, conversationMessage, distinctCount, receiptLabels, shown, type Submission } from "./receipts.ts";
@@ -104,8 +105,9 @@ export function presentWeb(answer: WebSubmission, s: Session, tz: string, mentio
     for (const [i, row] of c.rows.entries()) {
       if (source.rows && !source.rows.includes(i)) continue;
       const props = record(row.properties);
-      const values = props ? { primaryKey: row.primaryKey, title: row.title, ...props } : row;
-      const keys = source.fields ?? Object.keys(values);
+      const group = groupReceipt(c, row);
+      const values = group ? { ...row, key: group.key, values: group.values, objectCount: row.objectCount } : props ? { primaryKey: row.primaryKey, title: row.title, ...props } : row;
+      const keys = source.fields ?? (group ? ["key", "values", "objectCount"] : Object.keys(values));
       const ref = c.id + "/" + i;
       const rowFacts = new Map<string, string>();
       const fields = keys.map(k => {
@@ -119,8 +121,8 @@ export function presentWeb(answer: WebSubmission, s: Session, tz: string, mentio
       const identity = obj ? `${labels.get(String(type?.primaryKey)) ?? "主键"} ${obj.primaryKey}` :
         Object.values(row).map(record).find(v => typeof v?.objectType === "string" && v.primaryKey != null)?.primaryKey;
       evidence.push({ ref, title, tool: c.tool, requestId: c.requestId,
-        record: identity ? String(identity) : title + " · 第 " + (i + 1) + " 条",
-        sources: originals(row, known, roles.get(String(row.objectType))), fields, ...(obj && { object: obj }) });
+        record: group ? [group.key, group.qualifier].filter(Boolean).join(" · ") : identity ? String(identity) : title + " · 第 " + (i + 1) + " 条",
+        sources: group?.sources ?? originals(row, known, roles.get(String(row.objectType))), fields, ...(obj && { object: obj }) });
     }
   }
   if (answer.mode === "clarify") {

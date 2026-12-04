@@ -1,3 +1,4 @@
+import { groupDigest } from "./aggregate-receipts.ts";
 import { rolesOf, voucherFields } from "./roles.ts";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import {
@@ -24,6 +25,7 @@ export interface CallRecord {
   readContext?: Fields;
   implementation?: Fields;
   requestId?: string;
+  aggregate?: { groupBy: Fields[]; metrics: Fields[]; digest: string };
   total?: number;
   truncated?: boolean;
   exhaustive?: boolean;
@@ -170,6 +172,10 @@ export async function openOntology(allowedTools: readonly string[] | "discover",
     if (data && record(data.implementation)) entry.implementation = record(data.implementation);
     if (typeof envelope?.requestId === "string") entry.requestId = envelope.requestId;
     if (typeof data?.total === "number") entry.total = data.total;
+    if (name === "aggregate_objects" && data) entry.aggregate = {
+      groupBy: Array.isArray(data.groupBy) ? data.groupBy : [], metrics: Array.isArray(data.metrics) ? data.metrics : [],
+      digest: groupDigest(entry.rows),
+    };
     if (name === "find_objects" && data) {
       entry.truncated = data.truncated === true;
       entry.exhaustive = data.exhaustive === true;

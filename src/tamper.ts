@@ -23,8 +23,8 @@ type Reference = (
 type Question = { id: string; category: string; question: string; asOf: string; timeZone: string; followUps?: string[] };
 type Session = Awaited<ReturnType<typeof openOntology>>;
 type CheckContext = Parameters<typeof verifySubmission>[2];
-export type Change = "missing-source" | "wrong-object" | "wrong-field" | "invented-value" | "stale-version" | "foreign-scope";
-export const changes: Change[] = ["missing-source", "wrong-object", "wrong-field", "invented-value", "stale-version", "foreign-scope"];
+export type Change = "missing-source" | "wrong-object" | "wrong-field" | "invented-value" | "aggregate-value" | "stale-version" | "foreign-scope";
+export const changes: Change[] = ["missing-source", "wrong-object", "wrong-field", "invented-value", "aggregate-value", "stale-version", "foreign-scope"];
 const record = (value: unknown): Fields => value !== null && typeof value === "object" ? value as Fields : {};
 const properties = (row: Fields) => record(row.properties ?? row);
 const sourceTool = { name: "submit_answer", description: "", parameters: webAnswerSchema };
@@ -123,6 +123,12 @@ export function mutate(kind: Change, original: WebSubmission, ledger: CallRecord
   if (kind === "missing-source") {
     draft.sources = [];
     delete draft.highlights;
+  } else if (kind === "aggregate-value") {
+    const source = draft.sources.find(s => calls.some(c => c.id === s.call && c.aggregate));
+    const group = calls.find(c => c.id === source?.call)?.rows[source?.rows?.[0] ?? 0];
+    if (!Array.isArray(group?.values) || !group.values.length) return;
+    const value = group.values[0];
+    group.values[0] = value === 0 ? 1 : 0;
   } else if (kind === "wrong-field") {
     if (!selected.length) return;
     draft.sources[0].fields = ["nonexistentEvaluationProperty"];
@@ -170,6 +176,26 @@ async function otherObject(session: Session, submission: WebSubmission): Promise
 }
 
 
+// Exercise the aggregate receipt once per bank, outside the scored question's read ledger.
+async function aggregateControl(session: Session, context: CheckContext) {
+  const tool = session.tools.find(t => t.name === "aggregate_objects");
+  const read = session.calls.find(c => !c.setup && c.tool === "search_objects" && c.rows[0]?.primaryKey != null);
+  const type = read?.arguments.objectType;
+  const field = session.catalog.find(doc => doc.apiName === type)?.primaryKey;
+  if (!tool || !read || typeof field !== "string") return;
+  const result = await tool.execute("aggregate-control", { objectType: type, query: {
+    filter: { property: field, op: "eq", value: read.rows[0].primaryKey }, groupBy: [field], metrics: [{ op: "count" }], evidence: { sample: 1 },
+  } });
+  const call = session.calls.find(c => c.id === record(result.details).call);
+  if (!call?.aggregate || !call.rows.length) throw new Error("Aggregate control produced no group");
+  const original: WebSubmission = { mode: "records", sources: [{ call: call.id }] };
+  const neutral = { ...context, question: "", prior: [], ambiguousReads: new Set<string>() };
+  if (validateDraft(original, session.calls, neutral).errors.length) throw new Error("Valid aggregate control rejected");
+  const changed = mutate("aggregate-value", original, session.calls)!;
+  const errors = validateDraft(changed.draft, changed.calls, neutral).errors;
+  return { status: errors.length ? "blocked" : "accepted", requestId: call.requestId, field };
+}
+
 async function main() {
   const { values } = parseArgs({ options: { questions: { type: "string" }, "evaluation-dir": { type: "string" },
     python: { type: "string" }, output: { type: "string" }, "verify-only": { type: "boolean" } } });
@@ -187,6 +213,7 @@ async function main() {
   }
   const reference: Record<string, Reference[]> = JSON.parse(await readFile(plans, "utf8"));
   const results: { id: string; turns: Replay[]; error?: string }[] = [];
+  let groupControl: { id: string; result: NonNullable<Awaited<ReturnType<typeof aggregateControl>>> } | undefined;
   for (const q of questions) {
     const turns: Replay[] = [];
     const item = { id: q.id, turns, error: undefined as string | undefined };
@@ -202,13 +229,17 @@ async function main() {
           // Challenger reads share the authorized snapshot but must not inflate baseline telemetry.
           const calls = structuredClone(session.calls);
           const elapsedMs = Math.round(performance.now() - start);
+          if (!groupControl) {
+            const checked = await aggregateControl(session, turn.context);
+            if (checked) groupControl = { id: q.id, result: checked };
+          }
           const alternative = await otherObject(session, turn.submission);
           turns.push({ ...turn, question: prompts[i], calls, elapsedMs, alternative });
         } finally { await session.close(); }
       }
     } catch (error) { item.error = error instanceof Error ? error.message : String(error); }
   }
-  const cases = results.map(({ id, error, turns }) => ({ id, error, turns: turns.map(replay => {
+  const cases = results.map(({ id, error, turns }) => ({ id, error, ...(groupControl?.id === id && { aggregateControl: groupControl.result }), turns: turns.map(replay => {
     const mutations = Object.fromEntries(changes.map(kind => {
       const altered = mutate(kind, replay.submission, replay.calls, kind === "wrong-object" ? replay.alternative : undefined);
       if (!altered || replay.errors.length) return [kind, "unavailable"];

@@ -62,6 +62,8 @@ export function verifySubmission(candidate: unknown, calls: readonly CallRecord[
 }) {
   const errors = checkSources(candidate, calls, context.question);
   const answer = candidate as WebSubmission;
+  if (!errors.length && answer.mode === "clarify" && answer.reason === "需要明确对象" && context.ambiguousReads.size &&
+      !answer.sources.some(s => context.ambiguousReads.has(s.call))) errors.push("请引用本轮需要确认的候选记录。");
   if (!errors.length) errors.push(...checkRequestedIds(answer, calls, context.types, context.question));
   if (!errors.length) errors.push(...checkAnswerSubjects(answer, calls, context.types, context.question, context.prior));
   const windowErrors = errors.length ? [] : checkWindow(answer, calls, context.types);

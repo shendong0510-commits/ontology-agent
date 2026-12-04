@@ -7,6 +7,9 @@ export default ({ fauxAssistantMessage, fauxToolCall }) => {
   return [
     ctx => {
       const question = JSON.stringify(ctx.messages.find(m => m.role === "user").content);
+      if (question.includes("按分馆汇总")) return invoke("aggregate_objects", { objectType: "LoanRecord", query: {
+        groupBy: [{ via: ["branch"], property: "name" }], metrics: [{ op: "sum", property: "pagesRead" }], evidence: { sample: 1 },
+      } });
       exact = question.includes("山径");
       ambiguous = question.includes("潮汐");
       if (exact || ambiguous) return invoke("resolve_object", { type: "BookItem", term: exact ? "山径" : "潮汐" });

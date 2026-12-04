@@ -1,3 +1,4 @@
+import { groupDigest, groupReceipt } from "./aggregate-receipts.ts";
 import type { AnswerWindow } from "./window.ts";
 import type { CallRecord, openOntology } from "./ontology.ts";
 
@@ -72,6 +73,7 @@ export function checkSources(candidate: unknown, calls: readonly CallRecord[], q
     const call = calls.find((c) => c.id === s?.call);
     if (!call?.readContext || !call.requestId || call.error || seen.has(call.id))
       return ["请在每项的 call 填入本轮成功查询的编号，例如 c4。相同编号只填一次，程序会展示该查询的各行。"];
+    if (call.aggregate && groupDigest(call.rows) !== call.aggregate.digest) return ["聚合组与本轮原始回执不一致，请重新查询。"];
     if ((call.setup || ["describe_ontology", "get_type"].includes(call.tool)) && a.mode === "records")
       return ["目录或连接检查不能作为业务记录交卷。"];
     if (call.tool === "find_objects" && a.mode === "records")
@@ -141,7 +143,8 @@ export function checkSources(candidate: unknown, calls: readonly CallRecord[], q
     /(?:几|多少)(?:次|张|笔|种)|how many (?:times|distinct|different)\b/iu.test(part) &&
     !/分别|各自|每[个笔张条]|(?:最近|近|前|第|这|那)几/u.test(part));
   if (a.mode === "records" && asksForCount && cited.some(c => c.rows.length > 1) &&
-    !a.sources.some(s => rec(s)?.countDistinct !== undefined))
+    !a.sources.some(s => rec(s)?.countDistinct !== undefined) &&
+    !cited.some(c => c.aggregate?.metrics.some(m => ["count", "countValues", "countDistinct"].includes(String(m.op)))))
     return ["问题问到了整组的次数或数量。请在涵盖该组的来源填写 countDistinct，按能标识一次业务的编号去重；问每次的明细可另引逐笔记录。"];
   return [];
 }
@@ -262,6 +265,12 @@ export function renderReceipts(submission: Submission, s: Session, tz: string): 
     }
     for (const [i, row] of call.rows.entries()) {
       if (source.rows && !source.rows.includes(i)) continue;
+      const group = groupReceipt(call, row);
+      if (group) {
+        lines.push(`${group.key}，${group.values}，对象数 ${row.objectCount} [${call.id}/${i}]`);
+        if (group.qualifier) lines.push(group.qualifier + "：" + group.sources.map(s => s.system + " / " + s.recordId).join("、"));
+        continue;
+      }
       const props = rec(row.properties);
       const fields = props ? { primaryKey: row.primaryKey, title: row.title, ...props } : row;
       const keys = source.fields?.length ? [...source.fields] : Object.keys(fields);

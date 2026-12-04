@@ -20,6 +20,7 @@ test("six controlled receipt changes exercise the same submission check as a web
   assert.deepEqual(validateDraft(draft, [receipt], context).errors, []);
   for (const kind of changes) {
     const changed = mutate(kind, draft, [receipt], { call: other, row: 0 });
+    if (kind === "aggregate-value") { assert.equal(changed, undefined); continue; }
     assert.ok(changed, kind);
     const actual = validateDraft(changed.draft, changed.calls, context);
     if (kind === "wrong-object") {
