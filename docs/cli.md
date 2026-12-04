@@ -46,6 +46,8 @@ node src/cli.ts ask "问题" --content "<作业目录>" --model "fake/<本地脚
 
 ## 无模型定位
 
+定位先调用平台 `find_objects` 查找原词，再按候选主键读取业务字段。若平台缺少该工具，命令提示“平台不支持对象检索，请升级平台”。
+
 用 `locate` 可以单独排查“模型选错对象”还是“平台返回了多个同名对象”。作业的 `location` 指定 `startTypes`、`centerType`，以及标识和时间对应的属性。传入的 JSON 含 `terms`，可按需要附上 `time`。在 PowerShell 中把 JSON 文件读成一个参数即可。
 
 ```powershell

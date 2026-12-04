@@ -16,6 +16,8 @@ export interface CallRecord {
   implementation?: Fields;
   requestId?: string;
   total?: number;
+  truncated?: boolean;
+  exhaustive?: boolean;
   nextCursor?: string;
   error?: string;
   setup?: "catalog" | "scope";
@@ -25,9 +27,9 @@ export interface DataTime { objectType: string; property: string }
 export type CallListener = (call: CallRecord, timing: CallTiming, summary: string) => void;
 
 type CallTiming = { elapsedMs: number; error?: string; fatal?: boolean };
-type LookupName = "describe_ontology" | "search_objects";
+type LookupName = "describe_ontology" | "search_objects" | "find_objects";
 export const lateRecordFailure = "平台返回了业务时点之后入库的记录";
-const timedReads = new Set(["search_objects", "aggregate_objects", "get_object", "traverse_link"]);
+const timedReads = new Set(["search_objects", "find_objects", "aggregate_objects", "get_object", "traverse_link"]);
 const authCodes = new Set(["TOKEN_INVALID", "OPERATION_FORBIDDEN", "MCP_ROLE_FORBIDDEN", "MCP_ORIGIN_INVALID"]);
 
 const record = (value: unknown): Fields | undefined =>
@@ -55,6 +57,7 @@ function rowsOf(name: string, data: Fields): Fields[] | undefined {
 }
 
 function modelRow(name: string, data: Fields, row: number): Fields {
+  if (name === "find_objects") return { ...data, row };
   if (name.startsWith("fn_") || ["run_function", "aggregate_objects", "list_saved_object_sets", "get_saved_object_set"].includes(name)) {
     return { ...data, row };
   }
@@ -141,7 +144,9 @@ export async function openOntology(allowedTools: readonly string[] | "discover",
           const ingested = field && record(row.properties)?.[field];
           return typeof ingested === "string" && Date.parse(ingested) > Date.parse(asOf);
         })) infrastructureFailure = error = lateRecordFailure;
-        else if (rows && !JSON.stringify(envelope).includes(token)) entry.rows = rows;
+        else if (rows && !JSON.stringify(envelope).includes(token)) {
+          entry.rows = name === "find_objects" ? rows.map(row => ({ ...row, objectType: args.objectType })) : rows;
+        }
         else error = "MCP 工具结果格式无效或含凭证";
       }
     } catch (cause) {
@@ -156,6 +161,10 @@ export async function openOntology(allowedTools: readonly string[] | "discover",
     if (data && record(data.implementation)) entry.implementation = record(data.implementation);
     if (typeof envelope?.requestId === "string") entry.requestId = envelope.requestId;
     if (typeof data?.total === "number") entry.total = data.total;
+    if (name === "find_objects" && data) {
+      entry.truncated = data.truncated === true;
+      entry.exhaustive = data.exhaustive === true;
+    }
     if (nextCursor) entry.nextCursor = nextCursor;
     if (dynamic && baseline && context && ["profileId", "ontologyVersion", "scopeFingerprint"].some(
       key => baseline![key] !== undefined && context[key] !== undefined && baseline![key] !== context[key])) {
@@ -171,6 +180,7 @@ export async function openOntology(allowedTools: readonly string[] | "discover",
       rows: !dynamic && name === "describe_ontology" ? [] : (dynamic ? entry.rows.slice(0, 24) : entry.rows).map((row, index) => modelRow(name, row, index)),
       ...(dynamic && entry.rows.length > 24 && { displayed: 24, receiptRows: entry.rows.length }),
       total: data?.total, nextCursor,
+      ...(name === "find_objects" && { truncated: entry.truncated, exhaustive: entry.exhaustive, mode: data?.mode }),
     }));
     onCall?.(entry, { elapsedMs: performance.now() - start, error, fatal: !!infrastructureFailure }, summary);
     return {
@@ -226,6 +236,7 @@ export async function openOntology(allowedTools: readonly string[] | "discover",
     if (canonical(available).includes(token)) throw new Error("MCP 工具定义含凭证。");
     function readable(name: string) {
       const definition = available.find(tool => tool.name === name);
+      if (name === "find_objects" && !definition) throw new Error("平台不支持对象检索，请升级平台");
       if (!definition) throw new Error(`MCP 未提供工具 ${redact(name)}。`);
       if (definition.annotations?.readOnlyHint === false) throw new Error(`工具 ${redact(name)} 需要写权限。`);
       return definition;

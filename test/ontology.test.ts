@@ -119,6 +119,7 @@ test("a scoped catalog starts a conversation without sampling a business object"
     assert.equal(ontology.readContext?.scopeFingerprint, "reader");
     assert.equal(inputs.length, 1);
     assert.deepEqual(ontology.calls.map(c => c.tool), ["describe_ontology"]);
+    await assert.rejects(ontology.lookup("find_objects", { objectType: "Sample", text: "设备" }), /平台不支持对象检索，请升级平台/);
     await assert.rejects(ontology.lookup("search_objects", { objectType: "Sample", changedScope: true }), /消费范围已改变/);
   } finally {
     await ontology.close();

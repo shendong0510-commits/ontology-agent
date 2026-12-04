@@ -116,7 +116,7 @@ async function main() {
       asOf: mcp.asOf,
       timeZone: content.timeZone,
       defaultUnit: content.defaultUnit,
-      tools: finder ? [finder.tool, ...mcp.tools] : mcp.tools,
+      tools: finder ? [finder.tool, ...mcp.tools.filter(t => t.name !== finder.tool.name)] : mcp.tools,
       calls: mcp.calls,
       renderer,
       stopRequested: () => infrastructureFailure,

@@ -25,79 +25,78 @@ function query(id: string, filter: object, rows: CallRecord["rows"] = []): CallR
   return { id, tool: "search_objects", arguments: { objectType: "Asset", query: { filter } }, rows,
     total: rows.length, readContext: context, requestId: "request-" + id };
 }
-type Page = { rows: CallRecord["rows"]; total?: number; nextCursor?: string };
-function fromPages(...pages: Page[]) {
+type Match = "exact" | "prefix" | "contains" | "fuzzy";
+function hit(key: string, title: string, match: Match) {
+  return { objectType: "Asset", primaryKey: key, title, matchedText: title, matchedProperty: "name", match, score: 1 };
+}
+function page(rows: CallRecord["rows"], flags = { exhaustive: true, truncated: false }) {
   const calls: CallRecord[] = [];
-  const session = { asOf, lookup: async (tool: string, args: Record<string, unknown>) => {
-    assert.equal(tool, "search_objects");
-    const page = pages[calls.length];
-    assert.ok(page, "unexpected extra lookup");
-    const entry = { ...query("c" + (calls.length + 1), {}, page.rows), arguments: args,
-      total: page.total ?? page.rows.length, nextCursor: page.nextCursor };
+  const session = { lookup: async (tool: string, args: Record<string, unknown>) => {
+    assert.equal(tool, "find_objects");
+    const entry = { ...query("c1", {}, rows), tool, arguments: args, ...flags };
     calls.push(entry);
-    return { entry, total: entry.total, nextCursor: entry.nextCursor };
+    return { entry };
   } } as unknown as Parameters<typeof resolveMention>[0];
   return { session, calls };
 }
 
-test("name resolution keeps candidate order and sends only identity predicates", async () => {
-  const { session, calls } = fromPages({ rows: [] }, { rows: [
-    row("X0", "维修间照明"), row("X1", "维修南区泵"), row("X2", "维修北区泵"),
-  ] });
+test("name resolution preserves ranked candidates and receipts for clarification", async () => {
+  const { session, calls } = page([hit("X1", "维修南区泵", "fuzzy"), hit("X2", "维修北区泵", "fuzzy")]);
   const match = await resolveMention(session, asset, "维修区泵");
   assert.equal(match.status, "similar");
-  assert.deepEqual(match.candidates.map(c => [c.key, c.row]), [["X1", 1], ["X2", 2]]);
-  for (const call of calls) {
-    const q = call.arguments.query as { select: string[]; filter: object };
-    assert.deepEqual(q.select, ["code", "name"]);
-    assert.doesNotMatch(JSON.stringify(q.filter), /ingestedAt/);
-  }
+  assert.deepEqual(match.candidates.map(c => [c.key, c.row]), [["X1", 0], ["X2", 1]]);
+  assert.deepEqual(calls.map(c => c.arguments), [{ objectType: "Asset", text: "维修区泵", limit: 8 }]);
   const pick = clarificationFor([match])!;
-  assert.deepEqual(pick.sources, [{ call: "c2", rows: [1, 2] }]);
+  assert.deepEqual(pick.sources, [{ call: "c1", rows: [0, 1] }]);
   assert.deepEqual(checkSources(pick, calls), []);
+  assert.ok(checkSources(records("c1"), calls).length);
   const view = { calls, catalog: [asset], definitions: [], profile: "test" } as unknown as Parameters<typeof presentWeb>[1];
   const web = presentWeb(pick, view, "UTC", [match]);
   assert.match(web.message, /维修区泵.*确认/);
   assert.deepEqual(web.candidates?.map(c => c.label), ["维修南区泵", "维修北区泵"]);
-  assert.deepEqual(web.evidence.map(e => e.ref), ["c2/1", "c2/2"]);
+  assert.deepEqual(web.evidence.map(e => e.ref), ["c1/0", "c1/1"]);
 });
 
-test("display formatting and an unambiguous name prefix resolve to the scoped object", async () => {
-  const lookup = (...rows: CallRecord["rows"]) => fromPages({ rows: [] }, { rows }).session;
-  const normalized = await resolveMention(lookup(row("A", "园区A"), row("B", "园区A东门")), asset, "园区 Ａ");
+test("exact and bounded prefixes resolve only when unambiguous", async () => {
+  const lookup = (...rows: CallRecord["rows"]) => page(rows).session;
+  const normalized = await resolveMention(lookup(hit("A", "园区A", "exact"), hit("B", "园区A东门", "prefix")), asset, "园区 Ａ");
   assert.equal(normalized.status, "exact");
   assert.deepEqual(normalized.candidates.map(c => c.key), ["A"]);
-  const prefix = await resolveMention(lookup(row("P", "冷却水泵总成")), asset, "冷却水泵");
-  assert.equal(prefix.status, "prefix");
-  assert.equal(prefix.call, "c2");
-  assert.deepEqual(prefix.candidates.map(c => [c.key, c.row]), [["P", 0]]);
-  const variants = await resolveMention(lookup(row("L", "冷却水泵左侧"), row("R", "冷却水泵右侧")), asset, "冷却水泵");
+  const variants = await resolveMention(lookup(hit("L", "冷却水泵左侧", "prefix"), hit("R", "冷却水泵右侧", "prefix")), asset, "冷却水泵");
   assert.equal(variants.status, "similar");
-  const duplicates = await resolveMention(lookup(row("A", "园区A"), row("B", "园区Ａ")), asset, "园区 A");
+  const duplicates = await resolveMention(lookup(hit("A", "园区A", "exact"), hit("B", "园区Ａ", "exact")), asset, "园区 A");
   assert.deepEqual(duplicates.candidates.map(c => c.key), ["A", "B"]);
-  for (const [term, title] of [["水泵总成", "高压水泵总成"], ["温控X1", "温控X10"], ["Pump", "Pumpkin"]]) {
-    assert.equal((await resolveMention(lookup(row("P", title)), asset, term)).status, "similar");
+  for (const [term, title, rank, status] of [
+    ["水泵总成", "高压水泵总成", "contains", "similar"], ["温控X1", "温控X10", "prefix", "similar"],
+    ["Pump", "Pumpkin", "prefix", "similar"], ["Pump", "Pump Station", "prefix", "prefix"],
+    ["温控X1", "温控X1-总成", "prefix", "prefix"], ["冷却水泵", "冷却水泵总成", "prefix", "prefix"],
+  ] as const) {
+    const result = await resolveMention(lookup(hit("P", title, rank)), asset, term);
+    assert.equal(result.status, status);
+    assert.deepEqual(result.candidates.map(c => [c.key, c.row]), [["P", 0]]);
   }
 });
 
-test("one edit is still a suggestion, a broad or truncated pool must be narrowed", async () => {
-  const single = await resolveMention(fromPages({ rows: [] }, { rows: [row("X1", "高压泵组")] }).session, asset, "高压泵祖");
+test("a shared trigram is still a suggestion and incomplete searches require narrowing", async () => {
+  const single = await resolveMention(page([hit("X1", "高压泵组", "fuzzy")]).session, asset, "高压泵祖");
   assert.equal(single.status, "similar");
   assert.equal(clarificationFor([single])?.mode, "clarify");
-  const broad = await resolveMention(fromPages({ rows: [] }, { rows: [row("X1", "高压泵组")], nextCursor: "page-2", total: 60 }).session, asset, "高压");
-  assert.equal(broad.status, "narrow");
-  assert.deepEqual(clarificationFor([broad])?.sources, []);
+  for (const flags of [{ truncated: true, exhaustive: true }, { truncated: false, exhaustive: false }]) {
+    const broad = await resolveMention(page([hit("X1", "高压泵组", "prefix")], flags).session, asset, "高压");
+    assert.equal(broad.status, "narrow");
+    assert.deepEqual(clarificationFor([broad])?.sources, []);
+  }
 });
 
-test("exact identifiers and names take one scoped lookup, missing identifiers never become spelling suggestions", async () => {
-  const hit = await resolveMention(fromPages({ rows: [row("X1", "高压泵组")] }).session, asset, "X1");
-  assert.equal(hit.status, "exact");
+test("exact identifiers resolve and a complete empty search is missing", async () => {
+  const exact = await resolveMention(page([hit("X1", "高压泵组", "exact")]).session, asset, "X1");
+  assert.equal(exact.status, "exact");
   for (const term of ["X90", "001", "EQ-Z", "Ｘ９０"]) {
-    const miss = await resolveMention(fromPages({ rows: [] }).session, asset, term);
+    const miss = await resolveMention(page([]).session, asset, term);
     assert.equal(miss.status, "missing");
     assert.equal(miss.candidateCall, undefined);
   }
-  const dup = await resolveMention(fromPages({ rows: [row("X1", "高压泵组"), row("X2", "高压泵组")] }).session, asset, "高压泵组");
+  const dup = await resolveMention(page([hit("X1", "高压泵组", "exact"), hit("X2", "高压泵组", "exact")]).session, asset, "高压泵组");
   assert.deepEqual(dup.candidates.map(c => c.key), ["X1", "X2"]);
 });
 

@@ -31,18 +31,34 @@ export async function createFinder(session: Session, { centerType: center, start
     const utc = time?.certain !== false ? time?.utc : undefined;
     const uncertain = [...terms.filter(term => term.certain === false).map(term => term.text), ...(time && !utc ? [time.text] : [])];
     const groups = new Map<string, Awaited<ReturnType<typeof read>>>();
-    const unmatched = [];
+    const unmatched: string[] = [];
     for (const { type, kind, text, value, certain } of terms) {
       if (certain === false) continue;
       const needle = normalize(kind === "serial" ? value ?? text : text);
-      const matches = (needle && types.has(type) ? await read(type) : []).filter(row => {
-        const title = normalize(row.title);
-        if (kind === "key") return normalize(row.primaryKey) === needle;
-        if (kind === "code") return type === codeType && normalize(row.properties?.[code]) === needle;
-        if (kind === "title") return title.includes(needle);
-        return kind === "serial" && (title.match(/\d+(?:-\d+)?/g) ?? []).some(token =>
-          token === needle || (/^\d+$/.test(needle) && Number(token.split("-").at(-1)) === Number(needle)));
-      });
+      const doc = types.get(type);
+      let matches: Awaited<ReturnType<typeof read>> = [];
+      if (needle && doc && (kind !== "code" || type === codeType)) {
+        const field = kind === "key" ? doc.primaryKey : kind === "code" ? code : kind === "serial" ? doc.titleProperty : undefined;
+        const { entry: page } = await session.lookup("find_objects", {
+          objectType: type, text: kind === "serial" ? value ?? text : text, limit: 8,
+          ...(typeof field === "string" && { properties: [field] }),
+        });
+        if (page.truncated || page.exhaustive === false) {
+          uncertain.push(text);
+          return { unmatched, uncertain, candidates: {} };
+        }
+        const keys = page.rows.filter(row => {
+          if (kind === "key" || kind === "code") return row.match === "exact";
+          if (kind === "title") return row.match !== "fuzzy";
+          return (normalize(row.matchedText).match(/\d+(?:-\d+)?/g) ?? []).some(token =>
+            token === needle || (/^\d+$/.test(needle) && Number(token.split("-").at(-1)) === Number(needle)));
+        }).map(row => row.primaryKey);
+        if (keys.length) {
+          // Candidate rows identify objects. Read their scoped fields for evidence and comparisons.
+          const records = await read(type, { property: doc.primaryKey, op: "in", value: keys });
+          matches = keys.flatMap(key => records.filter(row => row.primaryKey === key));
+        }
+      }
       const prior = groups.get(type);
       const combined = prior ? matches.filter(row => prior.some(item => item.primaryKey === row.primaryKey)) : matches;
       if (!matches.length || (prior?.length && !combined.length)) unmatched.push(text);

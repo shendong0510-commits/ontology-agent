@@ -15,7 +15,6 @@ export interface Resolution {
   candidates: Match[];
 }
 
-const poolSize = 48;
 const choiceLimit = 8;
 const obj = (value: unknown): Fields | undefined =>
   value !== null && typeof value === "object" && !Array.isArray(value) ? value as Fields : undefined;
@@ -49,89 +48,39 @@ export function resolveType(types: Map<string, Fields>, requested: string) {
   return matches[0];
 }
 
-function similarity(term: string, title: string) {
-  if (term === title) return 3;
-  if (title.includes(term)) return 2 + term.length / title.length;
-  if (term.length < 3 || Math.abs(term.length - title.length) > 1) return 0;
-  const [short, long] = term.length <= title.length ? [term, title] : [title, term];
-  let i = 0;
-  while (i < short.length && short[i] === long[i]) i++;
-  const suffix = long.slice(i + 1);
-  if (short.length < long.length) return Number(short.slice(i) === suffix);
-  if (short.slice(i + 1) === suffix) return 1;
-  return Number(short[i] === long[i + 1] && short[i + 1] === long[i] && short.slice(i + 2) === long.slice(i + 2));
-}
-
-function isNamePrefix(term: string, title: string) {
-  const prefix = term.normalize("NFKC").trim();
-  const name = title.normalize("NFKC").trim();
-  if (Array.from(prefix).length < 3 || !name.startsWith(prefix)) return false;
-  const rest = name.slice(prefix.length);
-  // Chinese names can continue without a space. Don't turn a partial model
-  // number or half an English word into a confirmed business object.
-  return /^[\s\p{P}]/u.test(rest) || (/\p{Script=Han}$/u.test(prefix) && /^\p{Script=Han}/u.test(rest));
-}
-
-function fragments(term: string) {
-  const chunks = term.normalize("NFKC").match(/[\p{L}\p{N}]+/gu) ?? [];
-  const grams = new Set<string>();
-  for (const chunk of chunks) {
-    const chars = Array.from(chunk);
-    for (let i = 1; i < chars.length; i++) {
-      const pair = chars[i - 1] + chars[i];
-      for (const value of [pair, pair.toLowerCase(), pair.toUpperCase()]) grams.add(value);
-    }
+function completePrefix(term: string, matched: string): boolean {
+  const needle = normalized(term);
+  if (Array.from(needle).length < 3) return false;
+  const chars = Array.from(matched.normalize("NFKC").toLowerCase());
+  let prefix = "";
+  for (const [i, char] of chars.entries()) {
+    if (!/\s/u.test(char)) prefix += char;
+    if (prefix.length < needle.length) continue;
+    const next = chars[i + 1] ?? "";
+    // A following Han character is a valid boundary. Digits and letters inside a model or word are not.
+    return prefix === needle && !!next && (/\p{Script=Han}/u.test(next) || !/[\p{L}\p{N}]/u.test(next));
   }
-  return [...grams];
+  return false;
 }
 
 export async function resolveMention(session: Session, doc: Fields, term: string, signal?: AbortSignal): Promise<Resolution> {
-  const type = String(doc.apiName), key = String(doc.primaryKey), title = String(doc.titleProperty ?? key);
-  const fields = [...new Set([key, title])];
-  const props = new Map<string, Fields>((Array.isArray(doc.properties) ? doc.properties : []).map(p => [p.apiName, p]));
-  const base = (field: string) => obj(props.get(field)?.dataType)?.base;
-  const read = (filter: Fields, pageSize: number) => session.lookup("search_objects", {
-    objectType: type, query: { filter, pageSize, select: fields },
-  }, signal);
-  const predicates = fields.flatMap(property => {
-    if (base(property) !== "integer") return [{ property, op: "eq", value: term as string | number }];
-    return /^-?\d+$/.test(term) && Number.isSafeInteger(Number(term)) ? [{ property, op: "eq", value: Number(term) }] : [];
+  const type = String(doc.apiName);
+  const { entry } = await session.lookup("find_objects", { objectType: type, text: term, limit: choiceLimit }, signal);
+  const result = (status: Resolution["status"], candidates: Match[] = []): Resolution => ({
+    type, term, status, candidates, call: entry.id, exactCall: entry.id,
+    ...(entry.rows.length > 0 && { candidateCall: entry.id }),
   });
-  if (!predicates.length) throw new Error("该类型使用整数编号，请提供完整的数字编号。");
-  const exact = await read({ any: predicates }, 20);
-  const result = (status: Resolution["status"], call = exact.entry.id, candidates: Match[] = []): Resolution =>
-    ({ type, term, status, call, exactCall: exact.entry.id, candidates });
-  const indexed = (call: CallRecord) => call.rows.flatMap((row, i) => {
-    const entity = entityReference(row);
-    return entity ? [{ ...entity, row: i }] : [];
+  if (entry.truncated || entry.exhaustive === false || entry.rows.length > choiceLimit) return result("narrow");
+  const hits = entry.rows.flatMap((row, i) => {
+    const entity = entityReference({ ...row, objectType: type });
+    return entity ? [{ match: row.match, text: String(row.matchedText), entity: { ...entity, row: i } }] : [];
   });
-  if (exact.total) {
-    if (exact.nextCursor || exact.total > choiceLimit) return result("narrow");
-    return result("exact", exact.entry.id, indexed(exact.entry));
-  }
-  // Only names get a lexical fallback. Compare every row of a bounded, scoped result;
-  // the first page of a larger result says nothing about the best match.
-  const needle = normalized(term);
-  if (title === key || base(title) !== "string" || identifier(term) || needle.length < 2 || needle.length > 40)
-    return result("missing");
-  const grams = fragments(term);
-  if (!grams.length) return result("missing");
-  const found = await read({ any: grams.slice(0, 48).map(value => ({ property: title, op: "contains", value })) }, poolSize);
-  const candidateCall = found.entry.id;
-  if (found.nextCursor || found.total > poolSize) return { ...result("narrow", candidateCall), candidateCall };
-  const rows = indexed(found.entry);
-  const sameName = rows.filter(entity => normalized(entity.title) === needle);
-  if (sameName.length) {
-    if (sameName.length > choiceLimit) return { ...result("narrow", candidateCall), candidateCall };
-    return { ...result("exact", candidateCall, sameName), candidateCall };
-  }
-  const candidates = rows.map(entity => ({ entity, score: similarity(needle, normalized(entity.title)) }))
-    .filter(item => item.score > 0).sort((a, b) => b.score - a.score || a.entity.row - b.entity.row)
-    .map(item => item.entity);
-  if (candidates.length > choiceLimit) return { ...result("narrow", candidateCall), candidateCall };
-  if (candidates.length === 1 && isNamePrefix(term, candidates[0].title))
-    return { ...result("prefix", candidateCall, candidates), candidateCall };
-  return { ...(candidates.length ? result("similar", candidateCall, candidates) : result("missing")), candidateCall };
+  if (!hits.length) return result("missing");
+  const exact = hits.filter(hit => hit.match === "exact");
+  if (exact.length) return result(exact.length === 1 ? "exact" : "similar", exact.map(hit => hit.entity));
+  const prefixes = hits.filter(hit => hit.match === "prefix");
+  if (prefixes.length === 1 && completePrefix(term, prefixes[0].text)) return result("prefix", [prefixes[0].entity]);
+  return result("similar", hits.map(hit => hit.entity));
 }
 
 export function clarificationFor(pending: Iterable<Resolution>): Submission | undefined {
@@ -146,6 +95,8 @@ export function clarificationFor(pending: Iterable<Resolution>): Submission | un
 // Only a whole identity lookup establishes that an identifier is missing. An empty
 // search that also filters by supplier or a delivery window cannot establish that.
 function equalities(call: CallRecord, doc: Fields) {
+  if (call.tool === "find_objects" && !call.arguments.properties && call.exhaustive && !call.truncated && !call.rows.length)
+    return [{ term: String(call.arguments.text), primary: true }];
   if (call.tool !== "search_objects") return [];
   const filter = obj(obj(call.arguments.query)?.filter);
   const parts: unknown[] = Array.isArray(filter?.all) ? filter.all : [filter];
@@ -180,7 +131,7 @@ export function identifierEvidence(calls: readonly CallRecord[], types: Map<stri
           if (ref) objects.add(ref.type + "/" + ref.key);
         }
       }
-      else if (primary && call.total === 0) missing.set(id, [...(missing.get(id) ?? []), call.id]);
+      else if (primary && (call.total === 0 || call.tool === "find_objects")) missing.set(id, [...(missing.get(id) ?? []), call.id]);
     }
   }
   return { missing: [...missing].filter(([id]) => !matched.has(id)).map(([, ids]) => ids), objects };

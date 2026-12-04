@@ -42,6 +42,8 @@ node src/cli.ts ask "工厂 A 上午要的车门线束，仓库收齐了吗？" 
 
 ![平台用 SQLite 保存本体定义和版本，用 DuckDB 读取业务数据。Agent 经过平台的只读 MCP 查询对象、关系和函数，并核验凭证。](docs/images/platform-agent-overview.webp)
 
+按名称或编码定位对象需要平台只读工具 `find_objects`。唯一命中可继续查询，拼写接近或编号前缀不完整时会先请你确认。
+
 ## 选择模型
 
 网页使用平台保存的配置。独立命令行读取 `ONTOLOGY_AGENT_MODEL`，单次调用可以用 `--model` 覆盖。用 `models` 查看安装的 Pi 版本支持的 DeepSeek 模型及当前配置对应的实际模型 ID。

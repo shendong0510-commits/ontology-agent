@@ -16,13 +16,27 @@ function fixture() {
     ["Ticket", Array.from({ length: 5 }, (_, i) => row(`T${i}`, `Open ${i}`, { due: `2030-06-01T1${i}:25:00Z` }))],
   ]);
   let counter = 0;
-  async function lookup(tool: string, args: { objectType?: string; query?: { cursor?: string; filter?: object } }) {
+  async function lookup(tool: string, args: { objectType?: string; text?: string; properties?: string[];
+    query?: { cursor?: string; filter?: { property: string; op: string; value: string[] } } }) {
     const id = `c${++counter}`;
     if (tool === "describe_ontology") return { entry: { id, rows: catalog } };
+    const all = rows.get(args.objectType!) ?? [];
+    if (tool === "find_objects") {
+      const field = args.properties?.[0] ?? "name";
+      const term = args.text!.toLowerCase();
+      const hits = all.flatMap(r => {
+        const value = field === "id" ? r.primaryKey : (r.properties as Record<string, string>)[field];
+        const text = value?.toLowerCase();
+        const match = text === term ? "exact" : text?.startsWith(term) ? "prefix" : text?.includes(term) ? "contains" : undefined;
+        return match ? [{ primaryKey: r.primaryKey, title: r.title, match, matchedText: value, matchedProperty: field }] : [];
+      });
+      return { entry: { id, rows: hits, truncated: false, exhaustive: true } };
+    }
     assert.equal(tool, "search_objects");
-    assert.equal(args.query?.filter, undefined);
-    const page = rows.get(args.objectType!) ?? [];
-    if (args.objectType === "Ticket") {
+    const filter = args.query!.filter!;
+    assert.deepEqual([filter.property, filter.op], ["id", "in"]);
+    const page = all.filter(r => filter.value.includes(r.primaryKey));
+    if (page.length > 3) {
       return args.query?.cursor ? { entry: { id, rows: page.slice(3) } }
         : { entry: { id, rows: page.slice(0, 3) }, nextCursor: "page-2" };
     }
@@ -68,6 +82,6 @@ test("supports exact primary keys from later pages and a supplied numeric serial
     { type: "Vehicle", kind: "serial", text: "三十五号车", value: "35" },
   ] });
   assert.equal(found.candidates.Ticket.items[0].primaryKey, "T4");
-  assert.equal(found.candidates.Ticket.items[0].evidence.row, 1);
+  assert.equal(found.candidates.Ticket.items[0].evidence.row, 0);
   assert.equal(found.candidates.Vehicle.items[0].primaryKey, "V1");
 });

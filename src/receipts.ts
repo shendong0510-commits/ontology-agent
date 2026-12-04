@@ -73,6 +73,8 @@ export function checkSources(candidate: unknown, calls: readonly CallRecord[], q
       return ["请在每项的 call 填入本轮成功查询的编号，例如 c4。相同编号只填一次，程序会展示该查询的各行。"];
     if ((call.setup || ["describe_ontology", "get_type"].includes(call.tool)) && a.mode === "records")
       return ["目录或连接检查不能作为业务记录交卷。"];
+    if (call.tool === "find_objects" && a.mode === "records")
+      return ["对象候选只用于定位和澄清。请按已确认的主键重新读取业务事实。"];
     const indices = s?.rows;
     if (indices !== undefined && (!Array.isArray(indices) || !indices.length ||
       new Set(indices).size !== indices.length || indices.some(i => !Number.isInteger(i) || i < 0 || i >= call.rows.length) ||
