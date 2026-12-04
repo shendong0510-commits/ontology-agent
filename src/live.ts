@@ -38,7 +38,7 @@ export async function runTurn(question: string, input: Options, memory?: Working
     const planner = session.tools.some(tool => tool.name === "search_objects")
       ? createQueryTool(session, resolution.confirmRow) : undefined;
     const instructions = buildInstructions({
-      ...turn, catalog: session.catalog, vocabulary: vocabularyMatches(session.catalog, turn.task),
+      ...turn, catalog: session.catalog, guidance: session.guidance, vocabulary: vocabularyMatches(session.catalog, turn.task),
       tz, asOf: session.asOf, web: input.web,
     });
     let presentation: ReturnType<typeof presentWeb> | undefined;
@@ -61,8 +61,6 @@ export async function runTurn(question: string, input: Options, memory?: Working
       renderer: (answer) => {
         if (!input.web) return renderReceipts(answer as unknown as Submission, session, tz);
         presentation = presentWeb(answer as unknown as WebSubmission, session, tz, [...resolution.mentions.values()]);
-        if (turn.clock && answer.mode === "clarify" && answer.reason === "需补充业务条件" && !presentation.candidates?.length)
-          presentation.message = `你说的“${turn.clock.text}”具体想比较哪个时间段？请补充开始和结束时间。`;
         return presentation.message;
       },
     });

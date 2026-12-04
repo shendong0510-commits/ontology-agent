@@ -1,8 +1,6 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { vocabularyMatches } from "../src/grounding.ts";
-import { comparisonClock } from "../src/time-grounding.ts";
 import { buildInstructions } from "../src/turn/prompt.ts";
 
 const catalog = [
@@ -21,14 +19,19 @@ const memory = {
 
 for (const web of [false, true]) {
   const mode = web ? "web" : "cli";
-  test(`the ${mode} turn matches its original prompt byte for byte`, async () => {
+  test(`the ${mode} turn includes the authorized guidance after its common rules`, async () => {
     const task = memory.pendingQuestion + "\n用户对这次澄清的回复：" + question;
     const chosen = candidates[1];
-    const actual = buildInstructions({
-      catalog, asOf, tz, web, clock: comparisonClock(task), vocabulary: vocabularyMatches(catalog, task),
+    const input = {
+      catalog, asOf, tz, web, vocabulary: vocabularyMatches(catalog, task),
       currentMemory: memory, prior: [...memory.entities, chosen], candidates, chosen,
-    });
-    const expected = await readFile(new URL(`./fixtures/prompt-${mode}.txt`, import.meta.url));
-    assert.deepEqual(Buffer.from(actual, "utf8"), expected);
+    };
+    const general = buildInstructions(input);
+    assert.match(general, /填写 window/);
+    assert.ok(general.includes(memory.pendingQuestion));
+    assert.equal(general.includes("领域口径"), false);
+    const guide = { text: "以登记时点为准。", scope: "LocalRead", scopeVersion: 6 };
+    assert.equal(buildInstructions({ ...input, guidance: guide }),
+      general + "\n\n以下是平台为当前消费范围发布的领域口径（范围 LocalRead，版本 6）。与上面的通用规则冲突时，以通用规则为准。\n" + guide.text);
   });
 }

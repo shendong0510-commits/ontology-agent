@@ -1,3 +1,4 @@
+import type { AnswerWindow } from "./window.ts";
 import type { CallRecord, openOntology } from "./ontology.ts";
 
 type Fields = Record<string, unknown>;
@@ -14,7 +15,7 @@ const conversationReplies = {
 type ConversationAct = keyof typeof conversationReplies;
 export const conversationActs = Object.keys(conversationReplies);
 type ConversationReply = { mode: "conversation"; sources: Selection[]; act: ConversationAct; language?: "zh" | "en"; reason?: never };
-export type Submission = ConversationReply | { mode: "records" | "clarify"; sources: Selection[]; reason?: string };
+export type Submission = ConversationReply | { mode: "records" | "clarify"; sources: Selection[]; reason?: string; window?: AnswerWindow };
 export type Entity = { type: string; key: string; title: string };
 const rec = (x: unknown): Fields | undefined =>
   typeof x === "object" && x !== null && !Array.isArray(x) ? (x as Fields) : undefined;

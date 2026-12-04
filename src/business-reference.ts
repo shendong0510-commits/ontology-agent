@@ -5,7 +5,12 @@ type Session = Awaited<ReturnType<typeof openOntology>>;
 export type BusinessRead = {
   lookupRows: { type: string; keys: string[]; fields: string[] }[];
   mode: "records" | "clarify";
-  deliveryPerformance?: boolean;
+  comparison?: {
+    link: { type: string; thresholdKey: string; eventKey: string };
+    threshold: { type: string; time: string };
+    event: { type: string; key: string; time: string };
+    format: string;
+  };
 };
 
 // Only identities, field names and pairings come from the SQL locator. Read each
@@ -32,26 +37,27 @@ export async function businessRead(session: Session, plan: BusinessRead) {
     ? { mode: "clarify", reason: "需要明确对象", sources }
     : { mode: "records", sources, highlights: highlights.slice(0, 5) };
   let summary = "";
-  if (plan.deliveryPerformance) {
+  if (plan.comparison) {
+    const { link, threshold, event: eventSpec, format } = plan.comparison;
     const checkIns = new Map<string, number>();
     for (const [id, event] of values) {
-      if (!id.startsWith("StopEvent/")) continue;
-      const time = Date.parse(String(event.occurredAt));
-      const stop = String(event.stopId);
-      if (!Number.isFinite(time)) throw new Error("Missing delivery check-in");
+      if (!id.startsWith(eventSpec.type + "/")) continue;
+      const time = Date.parse(String(event[eventSpec.time]));
+      const stop = String(event[eventSpec.key]);
+      if (!Number.isFinite(time)) throw new Error("Missing event time");
       checkIns.set(stop, Math.min(time, checkIns.get(stop) ?? Infinity));
     }
     let total = 0, punctual = 0;
     for (const [id, line] of values) {
-      if (!id.startsWith("WaybillLine/")) continue;
-      const request = values.get("InboundRequestLine/" + line.requestLineId);
-      const deadline = Date.parse(String(request?.arrivalWindowEnd));
-      const arrived = checkIns.get(String(line.deliveryStopId));
-      if (!Number.isFinite(deadline) || arrived == null) throw new Error("Incomplete link between order and delivery");
+      if (!id.startsWith(link.type + "/")) continue;
+      const request = values.get(threshold.type + "/" + line[link.thresholdKey]);
+      const deadline = Date.parse(String(request?.[threshold.time]));
+      const arrived = checkIns.get(String(line[link.eventKey]));
+      if (!Number.isFinite(deadline) || arrived == null) throw new Error("Incomplete comparison records");
       total++;
       if (arrived <= deadline) punctual++;
     }
-    summary = "已到 " + total + " 票，准时 " + punctual + " 票，晚到 " + (total - punctual) + " 票。";
+    summary = format.replace("{total}", String(total)).replace("{within}", String(punctual)).replace("{over}", String(total - punctual));
   }
   return { submission, summary };
 }

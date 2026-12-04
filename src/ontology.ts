@@ -5,6 +5,15 @@ import {
   normalizeMcpInputSchema,
 } from "@earendil-works/pi-mcp";
 
+export type ScopeGuidance = { text: string; scope: string; scopeVersion: number };
+
+function readGuidance(value: unknown): ScopeGuidance | undefined {
+  const guide = record(value);
+  if (typeof guide?.text === "string" && guide.text.trim() && typeof guide.scope === "string" && guide.scope &&
+      typeof guide.scopeVersion === "number" && Number.isSafeInteger(guide.scopeVersion) && guide.scopeVersion > 0)
+    return { text: guide.text, scope: guide.scope, scopeVersion: guide.scopeVersion };
+}
+
 type Fields = Record<string, unknown>;
 
 export interface CallRecord {
@@ -184,7 +193,7 @@ export async function openOntology(allowedTools: readonly string[] | "discover",
     }));
     onCall?.(entry, { elapsedMs: performance.now() - start, error, fatal: !!infrastructureFailure }, summary);
     return {
-      entry, error, retryable, nextCursor,
+      entry, error, retryable, nextCursor, guidance: readGuidance(data?.guidance),
       readContext: data && record(data.readContext ?? envelope?.readContext),
       total: typeof data?.total === "number" ? data.total : entry.rows.length,
       result: { content: [{ type: "text" as const, text: summary }], details: { call: id }, isError: !!error },
@@ -243,6 +252,7 @@ export async function openOntology(allowedTools: readonly string[] | "discover",
     }
     const definitions = dynamic ? available.filter(t => t.annotations?.readOnlyHint === true) : [...new Set(allowedTools)].map(readable);
     let catalog: Fields[] = [];
+    let guidance: ScopeGuidance | undefined;
     if ("objectType" in dataTime) {
       const { objectType, property } = dataTime;
       const read = await call("search_objects", { objectType, query: { pageSize: 2, select: [property] } });
@@ -258,6 +268,7 @@ export async function openOntology(allowedTools: readonly string[] | "discover",
       if (read.error || !read.readContext || !Number.isInteger(read.readContext.ontologyVersion)) throw new Error(read.error ?? "本体目录缺少版本。");
       read.entry.setup = "catalog";
       catalog = [...read.entry.rows];
+      guidance = read.guidance;
       baseline = { ...read.readContext };
       let cursor = read.nextCursor;
       while (cursor) {
@@ -315,7 +326,7 @@ export async function openOntology(allowedTools: readonly string[] | "discover",
       }
       return result;
     }
-    return { tools, calls, asOf, lookup, redact, catalog, definitions, readContext,
+    return { tools, calls, asOf, lookup, redact, catalog, guidance, definitions, readContext,
       failure: () => infrastructureFailure, profile, close: () => client.close() };
   } catch (error) {
     await client.close();

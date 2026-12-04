@@ -3,7 +3,7 @@ import type { CallRecord } from "../ontology.ts";
 import { checkRequestedIds, clarificationFor } from "../grounding.ts";
 import { checkSources, conversationActs, type Entity, type Submission } from "../receipts.ts";
 import { checkAnswerSubjects } from "../subjects.ts";
-import { checkComparisonClock, type comparisonClock } from "../time-grounding.ts";
+import { checkWindow, windowSchema } from "../window.ts";
 import { checkHighlights, highlightSchema, type WebSubmission } from "../web-receipts.ts";
 import { rec, type Fields, type Session } from "./guards.ts";
 import type { TurnContext } from "./memory.ts";
@@ -49,6 +49,7 @@ export const answerSchema = {
         },
       },
     },
+    window: windowSchema,
     reason: { enum: ["需要明确对象", "需要明确业务时点", "需补充业务条件"] },
   },
 };
@@ -57,14 +58,13 @@ export const webAnswerSchema = { ...answerSchema, properties: { ...answerSchema.
 
 export function verifySubmission(candidate: unknown, calls: readonly CallRecord[], context: {
   question: string; types: Map<string, Fields>; zone: string; ambiguousReads: ReadonlySet<string>;
-  clock?: ReturnType<typeof comparisonClock>; web?: boolean; prior?: readonly Pick<Entity, "type" | "key">[];
+  web?: boolean; prior?: readonly Pick<Entity, "type" | "key">[];
 }) {
   const errors = checkSources(candidate, calls, context.question);
   const answer = candidate as WebSubmission;
   if (!errors.length) errors.push(...checkRequestedIds(answer, calls, context.types, context.question));
   if (!errors.length) errors.push(...checkAnswerSubjects(answer, calls, context.types, context.question, context.prior));
-  const windowErrors = !errors.length && context.clock
-    ? checkComparisonClock(answer, calls, context.types, context.clock, context.zone) : [];
+  const windowErrors = errors.length ? [] : checkWindow(answer, calls, context.types);
   errors.push(...windowErrors);
   if (!errors.length && answer.mode === "records" && answer.sources.some(s => context.ambiguousReads.has(s.call)))
     errors.push("相近名称或重名的候选页只用于澄清。请重新按已确认的对象读取业务事实。");
@@ -75,22 +75,20 @@ export function verifySubmission(candidate: unknown, calls: readonly CallRecord[
 export function turnVerification(
   session: Session, turn: TurnContext, resolution: ReturnType<typeof createResolver>, tz: string, web?: boolean,
 ): Required<Pick<Parameters<typeof ask>[0], "pendingClarification" | "verify">> {
-  const { clock, currentMemory, task, typeDocs, chosen, prior } = turn;
+  const { currentMemory, task, typeDocs, chosen, prior } = turn;
   const { pendingMentions, ambiguousReads } = resolution;
   let windowRejected = false;
   return {
     pendingClarification: draft => {
       const names = clarificationFor(pendingMentions.values());
       if (names) return names;
-      if (clock && draft === undefined && !currentMemory?.pendingQuestion &&
-          session.calls.some(c => !c.setup && !c.error && (c.tool === "search_objects" || c.tool.startsWith("fn_"))))
-        return { mode: "clarify", reason: "需补充业务条件", sources: [] };
-      if (clock && windowRejected && rec(draft)?.mode === "records" && !checkSources(draft, session.calls, task).length &&
-          checkComparisonClock(draft as Submission, session.calls, typeDocs, clock, tz).length)
+      if (windowRejected && draft === undefined) return { mode: "clarify", reason: "需补充业务条件", sources: [] };
+      if (windowRejected && rec(draft)?.mode === "records" && !checkSources(draft, session.calls, task).length &&
+          checkWindow(draft as Submission, session.calls, typeDocs).length)
         return { mode: "clarify", reason: "需补充业务条件", sources: [] };
     },
     verify: (candidate, calls) => {
-      const checked = verifySubmission(candidate, calls, { question: task, types: typeDocs, zone: tz, clock, ambiguousReads, web,
+      const checked = verifySubmission(candidate, calls, { question: task, types: typeDocs, zone: tz, ambiguousReads, web,
         prior: chosen ? [chosen] : currentMemory?.subjects ?? prior });
       windowRejected ||= checked.windowRejected;
       return checked.errors;

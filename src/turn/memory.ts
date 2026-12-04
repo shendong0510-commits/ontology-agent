@@ -1,7 +1,6 @@
 import { identifierEvidence } from "../grounding.ts";
 import { clarificationCandidates, references, type Entity, type Submission } from "../receipts.ts";
 import { selectedSubjects } from "../subjects.ts";
-import { comparisonClock } from "../time-grounding.ts";
 import { rec, type Session } from "./guards.ts";
 
 export interface WorkingMemory {
@@ -21,6 +20,7 @@ function stamp(s: Session): string {
     s.readContext?.ontologyVersion,
     s.readContext?.scopeFingerprint,
     s.definitions.map((d) => d.name),
+    ...(s.guidance ? [s.guidance.scopeVersion] : []),
   ]);
 }
 
@@ -32,7 +32,6 @@ export function prepareTurn(session: Session, question: string, memory?: Working
   const task = currentMemory?.pendingQuestion
     ? currentMemory.pendingQuestion + "\n用户对这次澄清的回复：" + question
     : question;
-  const clock = comparisonClock(task);
   const choice = question
     .trim()
     .match(/^(?:选|第)?\s*(\d+|[一二三四五六七八九十])\s*(?:个|项|条|号)?(?:[，,。\s]|$)/);
@@ -40,7 +39,7 @@ export function prepareTurn(session: Session, question: string, memory?: Working
   const chosen = ordinal ? candidates[ordinal - 1] : undefined;
   if (chosen) prior.push(chosen);
   const typeDocs = new Map(session.catalog.map(d => [String(d.apiName), d]));
-  return { signature, question, currentMemory, prior, candidates, task, clock, chosen, typeDocs };
+  return { signature, question, currentMemory, prior, candidates, task, chosen, typeDocs };
 }
 
 export type TurnContext = ReturnType<typeof prepareTurn>;

@@ -4,7 +4,7 @@ import { checkRequestedIds, clarificationFor, resolveMention, resolveType, vocab
 import type { CallRecord } from "../src/ontology.ts";
 import { checkSources, type Submission } from "../src/receipts.ts";
 import { presentWeb } from "../src/web-receipts.ts";
-import { checkComparisonClock, comparisonClock } from "../src/time-grounding.ts";
+import { checkWindow } from "../src/window.ts";
 
 const asset = {
   apiName: "Asset", displayName: "设备", aliases: ["机具"], primaryKey: "code", titleProperty: "name",
@@ -130,10 +130,7 @@ test("schema matches retain the owning type for published property aliases and d
 });
 
 test("a time-bound comparison accepts only function rows linked to the selected business window", () => {
-  const clock = comparisonClock("上午9:00左右的两批设备，各还差多少？")!;
-  assert.equal(clock.minute, 540);
-  assert.equal(comparisonClock("下午两点半前后的两个批次，优先哪个？")?.minute, 870);
-  assert.equal(comparisonClock("昨天谁签的字？"), undefined);
+  const window = { objectType: "Asset", property: "due", gte: "2030-06-20T08:45:00+08:00", lt: "2030-06-20T09:15:00+08:00" };
   const typed = new Map([["Asset", { ...asset, properties: [...asset.properties, { apiName: "due", dataType: { base: "timestamp" } }] }]]);
   const bounds = (field: string, until: string) => ({ all: [
     { property: field, op: "gte", value: "2030-06-20T08:45:00+08:00" },
@@ -144,11 +141,14 @@ test("a time-bound comparison accepts only function rows linked to the selected 
     { subject: { objectType: "Asset", primaryKey: "X1" } },
     { subject: { objectType: "Asset", primaryKey: "X2" } },
   ] };
-  const brief = (rows: number[]): Submission => ({ mode: "records", sources: [{ call: "c2", rows }] });
-  const check = (s: Submission, ...calls: CallRecord[]) => checkComparisonClock(s, calls, typed, clock, "Asia/Shanghai");
+  const brief = (rows: number[]): Submission => ({ mode: "records", window, sources: [{ call: "c2", rows }] });
+  const check = (s: Submission, ...calls: CallRecord[]) => checkWindow(s, calls, typed);
   assert.deepEqual(check(brief([0]), early, list), []);
   assert.match(check(brief([0, 1]), early, list)[0], /c2\/1/);
   assert.ok(check(brief([0]), query("c1", bounds("ingestedAt", "2030-06-20T09:15:00+08:00"), early.rows), list).length);
   assert.ok(check(brief([0]), query("c1", bounds("due", "2030-06-20T13:15:00+08:00"), early.rows), list).length);
   assert.ok(check(brief([0]), { ...early, nextCursor: "incomplete" }, list).length);
+  for (const invalid of [{ ...window, lte: window.lt }, { ...window, gte: "2030-06-20T08:45:00" }]) {
+    assert.ok(check({ mode: "records", window: invalid, sources: [{ call: "c1" }] }, early).length);
+  }
 });

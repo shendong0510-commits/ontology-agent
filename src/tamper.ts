@@ -9,7 +9,6 @@ import { resolveMention } from "./grounding.ts";
 import { verifySubmission, webAnswerSchema } from "./live.ts";
 import { openOntology, type CallRecord } from "./ontology.ts";
 import { createQueryTool } from "./planner.ts";
-import { comparisonClock } from "./time-grounding.ts";
 import { presentWeb, type WebSubmission } from "./web-receipts.ts";
 
 type Fields = Record<string, unknown>;
@@ -17,7 +16,7 @@ type Condition = { property: string; value: string; type?: string };
 type Query = { type: string; where: Condition[]; fields: string[] };
 type Reference = (
   { act: "greeting" | "thanks" | "capabilities" } |
-  { type: string; function: string; key: string; fields: string[]; parameters?: Fields } |
+  { type: string; function: string; key: string; fields: string[]; parameters?: Fields; unknownWhen?: { count: string; amount: string; message: string } } |
   BusinessRead |
   (Query & { mode?: "clarify"; inspect?: string[] })
 ) & { before?: Query; follow?: boolean; subject?: {type: string; key: string}; followSubject?: boolean };
@@ -56,14 +55,14 @@ async function read(session: Session, planner: ReturnType<typeof createQueryTool
 
 async function referenceTurn(session: Session, q: Question, plan: Reference, previous?: {type: string; key: string}) {
   const planner = createQueryTool(session, () => {});
-  const context: CheckContext = { question: q.question, zone: q.timeZone, clock: comparisonClock(q.question), web: true,
+  const context: CheckContext = { question: q.question, zone: q.timeZone, web: true,
     types: new Map(session.catalog.map(doc => [String(doc.apiName), doc])), prior: previous ? [previous] : [], ambiguousReads: new Set() };
   const doc = "type" in plan ? context.types.get(plan.type) : undefined;
   let submission: WebSubmission;
   let identity: typeof previous;
   let summary = "";
   if (plan.followSubject && (!plan.subject || previous?.type !== plan.subject.type || previous.key !== plan.subject.key))
-    throw new Error("The follow-up must use the preceding shipment");
+    throw new Error("The follow-up must use the preceding subject");
   if (plan.follow && (!previous || !("type" in plan) || previous.type !== plan.type)) throw new Error("Follow-up lost its referenced object");
   if (plan.before) await read(session, planner, plan.before);
   if ("act" in plan) {
@@ -89,8 +88,9 @@ async function referenceTurn(session: Session, q: Question, plan: Reference, pre
     const call = session.calls.find(c => c.id === record(result.details).call);
     if (!call || call.error) throw new Error(call?.error ?? "Missing function receipt");
     submission = referenceRows(call, plan.fields);
-    if (plan.subject && call.rows.some(row => row.receiptCount === 0 && row.receivedQuantity == null))
-      summary = "这个时点查不到收货凭证，实收数量还无法确认。";
+    const unknown = plan.unknownWhen;
+    if (unknown && call.rows.some(row => row[unknown.count] === 0 && row[unknown.amount] == null))
+      summary = unknown.message;
   } else if (plan.mode === "clarify") {
     const found = await resolveMention(session, doc, plan.where[0].value);
     if (found.status !== "similar" || found.candidates.length < 2) throw new Error("Expected ambiguous candidates");
