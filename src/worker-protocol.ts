@@ -4,12 +4,16 @@ import type { CallRecord } from "./ontology.ts";
 import type { presentWeb } from "./web-receipts.ts";
 
 export interface TurnRequest {
+  protocol?: 1 | 2;
   question: string;
   asOf: string;
   timeZone: string;
   memory: WorkingMemory | null;
   reasoningEffort?: ThinkingLevel;
 }
+
+export type ProgressStep = { label: string; summary: string; failed: boolean };
+export type TurnEvent = { type: "progress"; step: ProgressStep } | ({ type: "result" } & TurnResponse) | ({ type: "failure" } & TurnFailure);
 
 export interface TurnResponse {
   reply: {

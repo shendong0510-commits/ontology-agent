@@ -74,12 +74,17 @@ function fact(key: string, label: string, value: string, unit: string, raw: unkn
   return `${label}是${value}`;
 }
 
-export function presentWeb(answer: WebSubmission, s: Session, tz: string, mentions: Resolution[] = []) {
-  if (answer.mode === "conversation") return { message: conversationMessage(answer, s), evidence: [], steps: [] };
+export function progressStep(s: Session, call: CallRecord, includeDiscovery: boolean) {
+  if (call.setup || (!includeDiscovery && ["get_type", "describe_ontology"].includes(call.tool))) return;
+  const title = receiptLabels(s, call).title;
+  return { label: (s.redact ? s.redact(title) : title).slice(0, 500),
+    summary: call.error ? "本次查询未完成" : `查到 ${call.total ?? call.rows.length} 条记录`, failed: !!call.error };
+}
+
+export function presentWeb(answer: WebSubmission, s: Session, tz: string, mentions: Resolution[] = [], includeDiscovery = false) {
+  const steps = s.calls.flatMap(call => progressStep(s, call, includeDiscovery) ?? []);
+  if (answer.mode === "conversation") return { message: conversationMessage(answer, s), evidence: [], steps: includeDiscovery ? steps : [] };
   const cited = answer.sources.map(source => s.calls.find(c => c.id === source.call)!);
-  const steps = s.calls.filter(c => !c.setup && !["get_type", "describe_ontology"].includes(c.tool)).map(c => ({
-    label: receiptLabels(s, c).title, summary: c.error ? "本次查询未完成" : `查到 ${c.total ?? c.rows.length} 条记录`, failed: !!c.error,
-  }));
   const roles = rolesOf(s.catalog);
   const known = new Map<string, Source>();
   for (const c of s.calls) if (!c.setup && !c.error) for (const row of c.rows)

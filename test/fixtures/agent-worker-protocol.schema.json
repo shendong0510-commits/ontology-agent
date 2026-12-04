@@ -314,6 +314,33 @@
       "title": "EvidenceObject",
       "type": "object"
     },
+    "ProgressStep": {
+      "additionalProperties": false,
+      "properties": {
+        "label": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Label",
+          "type": "string"
+        },
+        "summary": {
+          "maxLength": 500,
+          "title": "Summary",
+          "type": "string"
+        },
+        "failed": {
+          "title": "Failed",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "label",
+        "summary",
+        "failed"
+      ],
+      "title": "ProgressStep",
+      "type": "object"
+    },
     "WorkerFailure": {
       "additionalProperties": false,
       "properties": {
@@ -335,9 +362,64 @@
       "title": "WorkerFailure",
       "type": "object"
     },
+    "WorkerFailureLine": {
+      "additionalProperties": false,
+      "properties": {
+        "error": {
+          "enum": [
+            "TIME_ZONE_INVALID",
+            "AGENT_MODEL_FAILED",
+            "AGENT_UNAVAILABLE",
+            "AGENT_BAD_RESPONSE",
+            "AGENT_KNOWLEDGE_TIME_VIOLATION"
+          ],
+          "title": "Error",
+          "type": "string"
+        },
+        "type": {
+          "const": "failure",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "error",
+        "type"
+      ],
+      "title": "WorkerFailureLine",
+      "type": "object"
+    },
+    "WorkerProgress": {
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "progress",
+          "title": "Type",
+          "type": "string"
+        },
+        "step": {
+          "$ref": "#/$defs/ProgressStep"
+        }
+      },
+      "required": [
+        "type",
+        "step"
+      ],
+      "title": "WorkerProgress",
+      "type": "object"
+    },
     "WorkerRequest": {
       "additionalProperties": false,
       "properties": {
+        "protocol": {
+          "default": 1,
+          "enum": [
+            1,
+            2
+          ],
+          "title": "Protocol",
+          "type": "integer"
+        },
         "question": {
           "title": "Question",
           "type": "string"
@@ -475,6 +557,95 @@
       ],
       "title": "WorkerResult",
       "type": "object"
+    },
+    "WorkerResultLine": {
+      "additionalProperties": false,
+      "properties": {
+        "reply": {
+          "$ref": "#/$defs/ChatContent"
+        },
+        "version": {
+          "title": "Version",
+          "type": "integer"
+        },
+        "modelId": {
+          "title": "Modelid",
+          "type": "string"
+        },
+        "scopeFingerprint": {
+          "minLength": 1,
+          "title": "Scopefingerprint",
+          "type": "string"
+        },
+        "memory": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Memory"
+        },
+        "reasoningEffort": {
+          "anyOf": [
+            {
+              "enum": [
+                "off",
+                "minimal",
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reasoningeffort"
+        },
+        "responseModel": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Responsemodel"
+        },
+        "reads": {
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "title": "Reads",
+          "type": "array"
+        },
+        "type": {
+          "const": "result",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "reply",
+        "version",
+        "modelId",
+        "scopeFingerprint",
+        "memory",
+        "type"
+      ],
+      "title": "WorkerResultLine",
+      "type": "object"
     }
   },
   "oneOf": [
@@ -486,6 +657,15 @@
     },
     {
       "$ref": "#/$defs/WorkerFailure"
+    },
+    {
+      "$ref": "#/$defs/WorkerProgress"
+    },
+    {
+      "$ref": "#/$defs/WorkerResultLine"
+    },
+    {
+      "$ref": "#/$defs/WorkerFailureLine"
     }
   ]
 }

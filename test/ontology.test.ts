@@ -5,7 +5,8 @@ import { openOntology } from "../src/ontology.ts";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { Ajv2020 } from "ajv/dist/2020.js";
-import { handleTurn } from "../src/web-turn.ts";
+import { handleTurn, writeTurn } from "../src/web-turn.ts";
+import type { TurnEvent } from "../src/worker-protocol.ts";
 
 async function mockOntology(t: TestContext, discovery = false, scopedCatalog = false) {
   const token = "consumer-fixture-credential";
@@ -332,6 +333,46 @@ test("MCP DATABASE_BUSY allows one retry and keeps both attempts in the trace", 
   } finally {
     await ontology.close();
   }
+});
+
+test("protocol 2 emits one safe NDJSON step per business call before its result", async t => {
+  const { ontology, time, token } = await mockOntology(t, true, true);
+  await ontology.close();
+  const runs = process.env.ONTOLOGY_AGENT_RUNS_DIR;
+  process.env.ONTOLOGY_AGENT_RUNS_DIR = (await import("node:os")).tmpdir();
+  t.after(() => {
+    if (runs === undefined) delete process.env.ONTOLOGY_AGENT_RUNS_DIR;
+    else process.env.ONTOLOGY_AGENT_RUNS_DIR = runs;
+  });
+  const old = process.env.ONTOLOGY_AGENT_MODEL;
+  t.after(() => {
+    if (old === undefined) delete process.env.ONTOLOGY_AGENT_MODEL;
+    else process.env.ONTOLOGY_AGENT_MODEL = old;
+  });
+  process.env.ONTOLOGY_AGENT_MODEL = "fake/" + fileURLToPath(new URL("./fixtures/read-object.mjs", import.meta.url));
+  const lines: string[] = [];
+  const request = { protocol: 2 as const, question: "查询 EX-1 的记录", asOf: time, timeZone: "UTC", memory: null };
+  await writeTurn(request, line => lines.push(line));
+  const validate = new Ajv2020().compile(JSON.parse(await readFile(new URL("./fixtures/agent-worker-protocol.schema.json", import.meta.url), "utf8")));
+  const frames = lines.map(line => {
+    assert.ok(line.endsWith("\n"));
+    const frame = JSON.parse(line);
+    assert.ok(validate(frame), JSON.stringify(validate.errors));
+    return frame as TurnEvent;
+  });
+  const last = frames.pop();
+  assert.ok(last?.type === "result", last && JSON.stringify(last));
+  assert.ok(frames.length > 0);
+  assert.deepEqual(last.reads?.map(read => read.tool), ["get_object"]);
+  assert.equal(frames.length, last.reads?.length);
+  assert.ok(frames.every(frame => frame.type === "progress" && !JSON.stringify(frame).includes(token) && !JSON.stringify(frame).includes("EX-1")));
+  assert.deepEqual(frames.map(frame => {
+    assert.ok(frame.type === "progress");
+    return frame.step;
+  }), last.reply.steps);
+  const failed: string[] = [];
+  await writeTurn({ ...request, timeZone: "invalid/zone" }, line => failed.push(line));
+  assert.deepEqual(failed.map(line => JSON.parse(line)), [{ type: "failure", error: "TIME_ZONE_INVALID" }]);
 });
 
 test("the worker returns schema-valid conversation and failure envelopes", async t => {

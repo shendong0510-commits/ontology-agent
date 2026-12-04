@@ -7,11 +7,11 @@ import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import { ask } from "./agent.ts";
 import { configuredModel, selectModel } from "./model.ts";
 import { runsRoot } from "./run-directory.ts";
-import { openOntology } from "./ontology.ts";
+import { openOntology, type CallRecord } from "./ontology.ts";
 import { createQueryTool } from "./planner.ts";
 import { prefetch } from "./turn/prefetch.ts";
 import { renderReceipts, type Submission } from "./receipts.ts";
-import { presentWeb, type WebSubmission } from "./web-receipts.ts";
+import { presentWeb, progressStep, type WebSubmission } from "./web-receipts.ts";
 import { guardTools } from "./turn/guards.ts";
 import { nextMemory, prepareTurn, type WorkingMemory } from "./turn/memory.ts";
 import { buildInstructions, catalogLayout } from "./turn/prompt.ts";
@@ -21,10 +21,16 @@ import { answerSchema, turnVerification, webAnswerSchema } from "./turn/verify.t
 export type { WorkingMemory } from "./turn/memory.ts";
 export { verifySubmission, webAnswerSchema } from "./turn/verify.ts";
 
-type Options = { model?: string; reasoningEffort?: ThinkingLevel; "as-of"?: string; "time-zone"?: string; "run-dir"?: string; web?: boolean };
+type Options = { onProgress?: (step: NonNullable<ReturnType<typeof progressStep>>) => void; model?: string; reasoningEffort?: ThinkingLevel; "as-of"?: string; "time-zone"?: string; "run-dir"?: string; web?: boolean };
 
 export async function runTurn(question: string, input: Options, memory?: WorkingMemory) {
-  const session = await openOntology("discover", { asOf: input["as-of"] });
+  let notify: ((call: CallRecord) => void) | undefined;
+  const session = await openOntology("discover", { asOf: input["as-of"] }, call => notify?.(call));
+  const onProgress = input.onProgress;
+  if (onProgress) notify = call => {
+    const step = progressStep(session, call, true);
+    if (step) onProgress(step);
+  };
   try {
     const modelSpec = configuredModel(input.model);
     const model = await selectModel(modelSpec, input.reasoningEffort);
@@ -62,7 +68,7 @@ export async function runTurn(question: string, input: Options, memory?: Working
       ...turnVerification(session, turn, resolution, tz, input.web),
       renderer: (answer) => {
         if (!input.web) return renderReceipts(answer as unknown as Submission, session, tz);
-        presentation = presentWeb(answer as unknown as WebSubmission, session, tz, [...resolution.mentions.values()]);
+        presentation = presentWeb(answer as unknown as WebSubmission, session, tz, [...resolution.mentions.values()], !!input.onProgress);
         return presentation.message;
       },
     });
@@ -81,6 +87,7 @@ export async function runTurn(question: string, input: Options, memory?: Working
       candidates: stored.candidates,
       pendingQuestion: stored.pendingQuestion,
       presentation,
+      progress: onProgress && !presentation ? session.calls.flatMap(call => progressStep(session, call, true) ?? []) : undefined,
       asOf: session.asOf,
       lastQueryAt: stored.lastQueryAt,
       profile: session.profile,

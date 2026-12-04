@@ -1,9 +1,9 @@
 import { runTurn } from "./live.ts";
 import { lateRecordFailure } from "./ontology.ts";
 import { configuredModel } from "./model.ts";
-import type { TurnFailure, TurnRequest, TurnResponse } from "./worker-protocol.ts";
+import type { ProgressStep, TurnEvent, TurnFailure, TurnRequest, TurnResponse } from "./worker-protocol.ts";
 
-export async function handleTurn({ question, asOf, timeZone, memory, reasoningEffort }: TurnRequest): Promise<TurnResponse | TurnFailure> {
+export async function handleTurn({ question, asOf, timeZone, memory, reasoningEffort }: TurnRequest, onProgress?: (step: ProgressStep) => void): Promise<TurnResponse | TurnFailure> {
 
   try {
     new Intl.DateTimeFormat("zh-CN", { timeZone });
@@ -15,7 +15,7 @@ export async function handleTurn({ question, asOf, timeZone, memory, reasoningEf
     return { error: "AGENT_MODEL_FAILED" };
   }
 
-  const turn = await runTurn(question, { web: true, "as-of": asOf, "time-zone": timeZone, model, reasoningEffort }, memory ?? undefined);
+  const turn = await runTurn(question, { web: true, onProgress, "as-of": asOf, "time-zone": timeZone, model, reasoningEffort }, memory ?? undefined);
   const { failureKind } = turn.result;
   if (failureKind === "model") return { error: "AGENT_MODEL_FAILED" };
   if (failureKind === "infrastructure") {
@@ -34,6 +34,7 @@ export async function handleTurn({ question, asOf, timeZone, memory, reasoningEf
       ...(turn.presentation ?? {
         message: "现有查询记录不足以核实这个问题。可以补充对象、单号或业务时点后重试。",
         evidence: [],
+        ...(turn.progress && { steps: turn.progress }),
       }),
     },
     version: turn.version,
@@ -57,13 +58,24 @@ function groundingFor(call: string, mentions: Awaited<ReturnType<typeof runTurn>
   return matches.length ? { grounding: matches } : {};
 }
 
+export async function writeTurn(request: TurnRequest, write: (text: string) => void) {
+  const streaming = request.protocol === 2;
+  const emit = (event: TurnEvent) => write(JSON.stringify(event) + "\n");
+  let result: TurnResponse | TurnFailure;
+  try {
+    result = await handleTurn(request, streaming ? step => emit({ type: "progress", step }) : undefined);
+  } catch { result = { error: "AGENT_UNAVAILABLE" }; }
+  if (!streaming) write(JSON.stringify(result));
+  else if ("error" in result) emit({ type: "failure", ...result });
+  else emit({ type: "result", ...result });
+}
+
 if (import.meta.main) {
-  // stdout is the platform's JSON transport; a second line would invalidate the response.
   try {
     let input = "";
     process.stdin.setEncoding("utf8");
     for await (const chunk of process.stdin) input += chunk;
-    process.stdout.write(JSON.stringify(await handleTurn(JSON.parse(input))));
+    await writeTurn(JSON.parse(input), text => process.stdout.write(text));
   } catch {
     process.stdout.write(JSON.stringify({ error: "AGENT_UNAVAILABLE" }));
   }
