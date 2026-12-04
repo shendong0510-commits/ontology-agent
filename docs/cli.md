@@ -89,3 +89,7 @@ node src/tamper.ts --questions "<题集目录>" --evaluation-dir "<平台评测�
 ```
 
 参考程序直接调用消费工具，使用网页相同的答卷核验和凭证渲染。报告列出原始答卷误拦数、每种可构造修改的拦截率，以及没有覆盖的轮次。真实模型用独立的 `bench.ts --live` 入口，只接收题目问句和查询时点。
+
+## 离线题目核对
+
+`src/tamper.ts` 的 `--questions` 接受平台入厂物流评测的开发集或保留集路径。对于 `v2/dev` 和 `v2/test`，参考程序根据数仓确定要查的对象，再通过消费 MCP 读取实际字段与函数结果。供应商准时票数由实际要货截止时间和到厂签到独立复算。用 `--verify-only` 可以核对题目和回执；完整启动命令见平台仓库的 `examples/inbound-logistics-evaluation/README.md`。

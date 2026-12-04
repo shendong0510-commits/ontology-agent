@@ -4,6 +4,7 @@ import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { pathToFileURL } from "node:url";
 import { validateToolArguments } from "@earendil-works/pi-ai";
+import { businessRead, type BusinessRead } from "./business-reference.ts";
 import { resolveMention } from "./grounding.ts";
 import { verifySubmission, webAnswerSchema } from "./live.ts";
 import { openOntology, type CallRecord } from "./ontology.ts";
@@ -16,9 +17,10 @@ type Condition = { property: string; value: string; type?: string };
 type Query = { type: string; where: Condition[]; fields: string[] };
 type Reference = (
   { act: "greeting" | "thanks" | "capabilities" } |
-  { type: string; function: string; key: string; fields: string[] } |
+  { type: string; function: string; key: string; fields: string[]; parameters?: Fields } |
+  BusinessRead |
   (Query & { mode?: "clarify"; inspect?: string[] })
-) & { before?: Query; follow?: boolean };
+) & { before?: Query; follow?: boolean; subject?: {type: string; key: string}; followSubject?: boolean };
 type Question = { id: string; category: string; question: string; asOf: string; timeZone: string; followUps?: string[] };
 type Session = Awaited<ReturnType<typeof openOntology>>;
 type CheckContext = Parameters<typeof verifySubmission>[2];
@@ -59,10 +61,18 @@ async function referenceTurn(session: Session, q: Question, plan: Reference, pre
   const doc = "type" in plan ? context.types.get(plan.type) : undefined;
   let submission: WebSubmission;
   let identity: typeof previous;
+  let summary = "";
+  if (plan.followSubject && (!plan.subject || previous?.type !== plan.subject.type || previous.key !== plan.subject.key))
+    throw new Error("The follow-up must use the preceding shipment");
   if (plan.follow && (!previous || !("type" in plan) || previous.type !== plan.type)) throw new Error("Follow-up lost its referenced object");
   if (plan.before) await read(session, planner, plan.before);
   if ("act" in plan) {
     submission = { mode: "conversation", act: plan.act, language: "zh", sources: [] };
+  } else if ("lookupRows" in plan) {
+    const reply = await businessRead(session, plan);
+    submission = reply.submission;
+    summary = reply.summary;
+    if (plan.mode === "clarify") context.ambiguousReads = new Set(submission.sources.map(source => source.call));
   } else if (!doc) {
     throw new Error("Type missing from the scoped catalog: " + plan.type);
   } else if ("function" in plan) {
@@ -73,12 +83,14 @@ async function referenceTurn(session: Session, q: Question, plan: Reference, pre
     identity = { type: plan.type, key };
     const tool = session.tools.find(t => t.name === "fn_" + plan.function);
     if (!tool) throw new Error("Published function unavailable: " + plan.function);
-    const input = { focus: key, asOf: q.asOf };
+    const input = { ...plan.parameters, focus: key, asOf: q.asOf };
     const grouped = Object.hasOwn(record(record(tool.parameters).properties), "parameters");
     const result = await tool.execute("reference", grouped ? { parameters: input } : input);
     const call = session.calls.find(c => c.id === record(result.details).call);
     if (!call || call.error) throw new Error(call?.error ?? "Missing function receipt");
     submission = referenceRows(call, plan.fields);
+    if (plan.subject && call.rows.some(row => row.receiptCount === 0 && row.receivedQuantity == null))
+      summary = "这个时点查不到收货凭证，实收数量还无法确认。";
   } else if (plan.mode === "clarify") {
     const found = await resolveMention(session, doc, plan.where[0].value);
     if (found.status !== "similar" || found.candidates.length < 2) throw new Error("Expected ambiguous candidates");
@@ -96,7 +108,8 @@ async function referenceTurn(session: Session, q: Question, plan: Reference, pre
   }
   const checked = validateDraft(submission, session.calls, context);
   const presentation = presentWeb(submission, session, q.timeZone);
-  return { context, submission, identity, presentation, errors: checked.errors };
+  if (summary) presentation.message = summary + "\n" + presentation.message;
+  return { context, submission, identity: plan.subject ?? identity, presentation, errors: checked.errors };
 }
 
 // Keep the canonical context as a separate, genuine receipt. Otherwise altering the last
@@ -159,13 +172,20 @@ async function otherObject(session: Session, submission: WebSubmission): Promise
 
 async function main() {
   const { values } = parseArgs({ options: { questions: { type: "string" }, "evaluation-dir": { type: "string" },
-    python: { type: "string" }, output: { type: "string" } } });
+    python: { type: "string" }, output: { type: "string" }, "verify-only": { type: "boolean" } } });
   if (!values.questions || !values["evaluation-dir"] || !values.python || !values.output)
     throw new Error("Required: --questions <bank> --evaluation-dir <directory> --python <executable> --output <new directory>");
   const bank = resolve(values.questions), output = resolve(values.output);
   const questions: Question[] = JSON.parse(await readFile(join(bank, "questions.json"), "utf8"));
-  const reference: Record<string, Reference[]> = JSON.parse(await readFile(join(bank, "reference.json"), "utf8"));
   await mkdir(output);
+  let plans = join(bank, "reference.json");
+  if (bank.split(/[\\/]/u).at(-2) === "v2") {
+    plans = join(output, "replay-plans.json");
+    const compiled = spawnSync(values.python, ["-X", "utf8", "-B", join(resolve(values["evaluation-dir"]), "oracle.py"),
+      "--questions", bank, "--replay-plans", "--output", plans], { stdio: "inherit" });
+    if (compiled.error || compiled.status !== 0) throw new Error("Could not compute business lookup plans");
+  }
+  const reference: Record<string, Reference[]> = JSON.parse(await readFile(plans, "utf8"));
   const results: { id: string; turns: Replay[]; error?: string }[] = [];
   for (const q of questions) {
     const turns: Replay[] = [];
@@ -211,7 +231,7 @@ async function main() {
   const data = join(output, "cases.json");
   await writeFile(data, JSON.stringify(cases), "utf8");
   const report = spawnSync(values.python, ["-X", "utf8", "-B", join(resolve(values["evaluation-dir"]), "report.py"),
-    "--questions", bank, "--runs", data, "--output", output], { stdio: "inherit" });
+    "--questions", bank, "--runs", data, "--output", output, ...(values["verify-only"] ? ["--verify-only"] : [])], { stdio: "inherit" });
   if (report.error) throw report.error;
   process.exitCode = report.status ?? 1;
 }
