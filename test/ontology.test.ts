@@ -33,7 +33,7 @@ async function mockOntology(t: TestContext, discovery = false, scopedCatalog = f
     readContext: { version: 1 },
     sourceState: { status: "ready" },
   };
-  const tools = ["search_objects", "get_object", "fn_Calculate", "fn_Hidden", "describe_ontology"].map(name => ({
+  const tools = ["search_objects", "get_object", "aggregate_objects", "traverse_link", "fn_Calculate", "fn_Hidden", "describe_ontology"].map(name => ({
     name, annotations: { readOnlyHint: true },
     inputSchema: { type: "object", properties: name.startsWith("fn_") ? {
       asOf: { type: "string" }, ...(discovery && { columns: { type: "array", items: { type: "string" } } }),
@@ -70,6 +70,8 @@ async function mockOntology(t: TestContext, discovery = false, scopedCatalog = f
         ? { items: [rawObject], total: 2, nextCursor: "object-page-2" }
         : { items: [{ properties: { [dataTime.property]: time } }], total: 1, nextCursor: null },
       get_object: rawObject,
+      aggregate_objects: { groups: [], matchedCount: 0 },
+      traverse_link: { items: [], total: 0 },
       describe_ontology: { items: [{ kind: "objectType", apiName: "Sample",
         ...(scopedCatalog && { properties: [
           { apiName: "code" }, { apiName: "origin", semanticRole: "sourceSystem" },
@@ -77,6 +79,12 @@ async function mockOntology(t: TestContext, discovery = false, scopedCatalog = f
         ] }),
       }], total: 1 },
     };
+    if (params.arguments.applyCutoff && params.arguments.knownAt &&
+        Date.parse((rawObject.properties as { loggedAt?: string }).loggedAt ?? "") > Date.parse(params.arguments.knownAt)) {
+      if (params.name === "get_object") return respond({ content: [], isError: true,
+        structuredContent: { error: { code: "OBJECT_NOT_KNOWN_AT" } } });
+      pages.search_objects = pages.traverse_link = { items: [], total: 0 };
+    }
     const data = pages[params.name] ?? { rows: [{ quantity: "7", ...(discovery && !params.arguments.columns && { voucher: "V1" }) }], total: 1, nextCursor: "page-2" };
     const busy = params.arguments.busy;
     if (params.arguments.fail || busy === "always" || (busy === "once" && busyOnce++ === 0)) {
@@ -89,6 +97,7 @@ async function mockOntology(t: TestContext, discovery = false, scopedCatalog = f
     }
     const readContext = {
       profileId: settings.ONTOLOGY_MCP_PROFILE, ontologyVersion: 1,
+      ...(params.arguments.objectType === "Other" && params.arguments.knownAt && { knownAtUnapplied: ["Other"] }),
       scopeFingerprint: params.name === "describe_ontology" && !scopedCatalog ? undefined
         : params.arguments.changedScope ? "changed" : "reader",
     };
@@ -135,10 +144,34 @@ test("a projected object lookup carries only the original-record fields publishe
   try {
     await ontology.lookup("search_objects", { objectType: "Sample", query: { select: ["code", "origin"] } });
     assert.deepEqual(inputs.at(-1), { name: "search_objects", arguments: {
-      objectType: "Sample", query: { select: ["code", "origin", "voucher", "loggedAt"] },
+      objectType: "Sample", knownAt: ontology.asOf, query: { select: ["code", "origin", "voucher", "loggedAt"] },
     } });
     await ontology.lookup("search_objects", { objectType: "Other", query: { select: ["code"] } });
-    assert.deepEqual(inputs.at(-1), { name: "search_objects", arguments: { objectType: "Other", query: { select: ["code"] } } });
+    assert.deepEqual(inputs.at(-1), { name: "search_objects", arguments: { objectType: "Other", knownAt: ontology.asOf, query: { select: ["code"] } } });
+  } finally { await ontology.close(); }
+});
+
+
+test("all object reads use the session cutoff and keep unapplied types in the call log", async t => {
+  const { ontology, inputs, rawObject, time } = await mockOntology(t, true, true);
+  try {
+    Object.assign(rawObject.properties, { loggedAt: "2030-07-01T11:01:00.000Z", note: "future-detail" });
+    for (const [name, args] of [
+      ["search_objects", { objectType: "Sample", query: {} }],
+      ["aggregate_objects", { objectType: "Sample", query: { metrics: [{ op: "count" }] } }],
+      ["get_object", { objectType: "Sample", primaryKey: "EX-1" }],
+      ["traverse_link", { object: { objectType: "Sample", primaryKey: "EX-1" }, side: "related" }],
+    ] as const) {
+      const tool = ontology.tools.find(t => t.name === name)!;
+      const response = await tool.execute("read", { ...args, knownAt: "2040-01-01T00:00:00Z", applyCutoff: true });
+      assert.equal((inputs.at(-1) as { arguments: { knownAt: string } }).arguments.knownAt, time);
+      assert.doesNotMatch(JSON.stringify(response.content), /future-detail|knownAtUnapplied/);
+      if (name === "get_object") assert.match(ontology.calls.at(-1)?.error ?? "", /OBJECT_NOT_KNOWN_AT/);
+      else assert.deepEqual(ontology.calls.at(-1)?.rows, []);
+    }
+    await ontology.lookup("search_objects", { objectType: "Other", query: {} });
+    assert.deepEqual(ontology.calls.at(-1)?.readContext?.knownAtUnapplied, ["Other"]);
+    assert.equal(ontology.failure(), undefined);
   } finally { await ontology.close(); }
 });
 
@@ -149,8 +182,24 @@ test("raw detail ingested after a historical cutoff never enters the model respo
     const detail = ontology.tools.find(tool => tool.name === "get_object")!;
     const response = await detail.execute("q", { objectType: "Sample", primaryKey: "EX-1" });
     assert.doesNotMatch(JSON.stringify(response.content), /future-detail/);
-    assert.match(ontology.calls.at(-1)?.error ?? "", /业务时点/);
+    assert.equal(ontology.failure(), "平台返回了业务时点之后入库的记录");
+    assert.equal(ontology.calls.at(-1)?.error, ontology.failure());
     assert.deepEqual(ontology.calls.at(-1)?.rows, []);
+  } finally { await ontology.close(); }
+});
+
+test("a web turn stops with a safe infrastructure error when the platform returns a later row", async t => {
+  const { ontology, rawObject, time } = await mockOntology(t, true, true);
+  try {
+    Object.assign(rawObject.properties, { loggedAt: "2030-07-01T11:01:00.000Z", note: "future-detail" });
+    const previous = process.env.ONTOLOGY_AGENT_MODEL;
+    t.after(() => {
+      if (previous === undefined) delete process.env.ONTOLOGY_AGENT_MODEL;
+      else process.env.ONTOLOGY_AGENT_MODEL = previous;
+    });
+    process.env.ONTOLOGY_AGENT_MODEL = "fake/" + fileURLToPath(new URL("./fixtures/read-object.mjs", import.meta.url));
+    const result = await handleTurn({ question: "EX-1 的原始记录是什么？", asOf: time, timeZone: "UTC", memory: null });
+    assert.deepEqual(result, { error: "AGENT_KNOWLEDGE_TIME_VIOLATION" });
   } finally { await ontology.close(); }
 });
 

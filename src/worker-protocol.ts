@@ -30,9 +30,10 @@ export interface TurnResponse {
   reads?: (Pick<CallRecord, "id" | "tool" | "requestId" | "arguments" | "implementation" | "error"> & {
     total: number;
     grounding?: unknown[];
+    knownAtUnapplied?: string[];
   })[];
 }
 
 export interface TurnFailure {
-  error: "TIME_ZONE_INVALID" | "AGENT_MODEL_FAILED" | "AGENT_UNAVAILABLE" | "AGENT_BAD_RESPONSE";
+  error: "TIME_ZONE_INVALID" | "AGENT_MODEL_FAILED" | "AGENT_UNAVAILABLE" | "AGENT_BAD_RESPONSE" | "AGENT_KNOWLEDGE_TIME_VIOLATION";
 }

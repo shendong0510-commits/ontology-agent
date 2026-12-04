@@ -9,7 +9,7 @@ import { checkAnswerSubjects, selectedSubjects } from "./subjects.ts";
 import { configuredModel, selectModel } from "./model.ts";
 import { runsRoot } from "./run-directory.ts";
 import { openOntology, type CallRecord } from "./ontology.ts";
-import { createQueryTool, knowledgeCutoff } from "./planner.ts";
+import { createQueryTool } from "./planner.ts";
 import { checkRequestedIds, clarificationFor, identifierEvidence, resolveMention, resolveType, vocabularyMatches, type Resolution } from "./grounding.ts";
 import { checkComparisonClock, comparisonClock } from "./time-grounding.ts";
 import { checkHighlights, highlightSchema, presentWeb, type WebSubmission } from "./web-receipts.ts";
@@ -217,13 +217,6 @@ export async function runTurn(question: string, input: Options, memory?: Working
               const at = rec(data.parameters)?.asOf;
               if (typeof at === "string" && Date.parse(at) !== Date.parse(session.asOf))
                 throw new Error("请按页面选定的业务时点查询。");
-            }
-            if (tool.name === "search_objects" || tool.name === "aggregate_objects") {
-              const cutoff = knowledgeCutoff(typeDocs.get(String(data.objectType)), session.asOf);
-              if (cutoff) {
-                const query = rec(data.query) ?? {};
-                return tool.execute(id, { ...data, query: { ...query, filter: query.filter ? { all: [query.filter, cutoff] } : cutoff } }, signal, onUpdate);
-              }
             }
             return tool.execute(id, args, signal, onUpdate);
           },

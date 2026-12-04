@@ -15,18 +15,17 @@ const edges = directionIndex(links);
 const asOf = "2030-08-02T09:45:00+08:00";
 test("two roles between the same endpoint types require a direction chosen from the scope", () => {
   const match = { type: "Transfer", property: "code", value: "A" };
-  assert.throws(() => planFilter(types, edges, "Location", [match], ""), /outbound.*inbound/);
-  assert.deepEqual(planFilter(types, edges, "Location", [{ ...match, via: ["inbound"] }], ""),
+  assert.throws(() => planFilter(types, edges, "Location", [match]), /outbound.*inbound/);
+  assert.deepEqual(planFilter(types, edges, "Location", [{ ...match, via: ["inbound"] }]),
     { related: { side: "inbound", quantifier: "any", filter: { property: "code", op: "eq", value: "A" } } });
-  assert.throws(() => planFilter(types, edges, "Location", [{ ...match, via: ["invisible"] }], ""), /可选的出边/);
+  assert.throws(() => planFilter(types, edges, "Location", [{ ...match, via: ["invisible"] }]), /可选的出边/);
 });
-test("conditions on one related object stay together and respect both ingestion cutoffs", () => {
+test("conditions on one related object stay together without adding timestamp predicates", () => {
   const terms = [{ type: "Region", property: "code", value: "N" }, { type: "Region", property: "amount", op: "gt", value: 2 }];
-  const cutoff = { property: "ingestedAt", op: "lte", value: "2030-08-02T01:45:00.000Z" };
-  assert.deepEqual(planFilter(types, edges, "Location", terms, asOf), { all: [cutoff, { related: { side: "region", quantifier: "any",
-    filter: { all: [{ property: "code", op: "eq", value: "N" }, { property: "amount", op: "gt", value: "2" }, cutoff] } } }] });
-  assert.throws(() => planFilter(types, edges, "Region", [{ property: "amount", op: "contains", value: "0" }], ""), /可用的操作/);
-  assert.throws(() => planFilter(types, edges, "Region", [{ property: "ingestedAt", value: "2030-08-02" }], ""), /timestamp/);
+  assert.deepEqual(planFilter(types, edges, "Location", terms), { related: { side: "region", quantifier: "any",
+    filter: { all: [{ property: "code", op: "eq", value: "N" }, { property: "amount", op: "gt", value: "2" }] } } });
+  assert.throws(() => planFilter(types, edges, "Region", [{ property: "amount", op: "contains", value: "0" }]), /可用的操作/);
+  assert.throws(() => planFilter(types, edges, "Region", [{ property: "ingestedAt", value: "2030-08-02" }]), /timestamp/);
 });
 test("deep joins use scoped intermediate keys, and never silently truncate their set", async () => {
   const calls: Record<string, any>[] = [];
@@ -38,7 +37,11 @@ test("deep joins use scoped intermediate keys, and never silently truncate their
     return { total: 0, entry: { rows: [] }, result: { details: { call: "c4" }, content: [] } };
   } } as unknown as Awaited<ReturnType<typeof openOntology>>;
   const tool = createQueryTool(session, () => assert.fail());
-  const input = { type: "Transfer", where: [{ type: "Region", property: "code", value: "N", via: ["destination", "region"] }] };
+  const input = { type: "Transfer", where: [
+    { property: "code", value: "T1" }, { type: "Location", property: "code", value: "L1", via: ["destination"] },
+    { type: "Region", property: "code", value: "N", via: ["destination", "region"] },
+    { type: "Region", property: "amount", op: "gt", value: 0, via: ["destination", "region"] },
+  ] };
   const answer = await tool.execute("q", input);
   assert.deepEqual(answer.details, { call: "c4" });
   assert.deepEqual(calls.map(c => c.objectType ?? c.kind), ["linkType", "Location", "Transfer"]);

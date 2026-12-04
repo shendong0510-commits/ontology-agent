@@ -26,6 +26,8 @@ export type CallListener = (call: CallRecord, timing: CallTiming, summary: strin
 
 type CallTiming = { elapsedMs: number; error?: string; fatal?: boolean };
 type LookupName = "describe_ontology" | "search_objects";
+export const lateRecordFailure = "平台返回了业务时点之后入库的记录";
+const timedReads = new Set(["search_objects", "aggregate_objects", "get_object", "traverse_link"]);
 const authCodes = new Set(["TOKEN_INVALID", "OPERATION_FORBIDDEN", "MCP_ROLE_FORBIDDEN", "MCP_ORIGIN_INVALID"]);
 
 const record = (value: unknown): Fields | undefined =>
@@ -111,6 +113,7 @@ export async function openOntology(allowedTools: readonly string[] | "discover",
   let baseline: Fields | undefined;
   const dynamic = allowedTools === "discover";
   let roles = rolesOf([]);
+  let asOf = "";
 
   const request = async (entry: CallRecord, signal?: AbortSignal) => {
     const { tool: name, arguments: args, id } = entry;
@@ -133,11 +136,11 @@ export async function openOntology(allowedTools: readonly string[] | "discover",
       } else {
         const raw = record(envelope?.data);
         const rows = raw && rowsOf(name, raw);
-        if (dynamic && "asOf" in dataTime && dataTime.asOf && rows?.some(row => {
+        if (asOf && timedReads.has(name) && rows?.some(row => {
           const field = roles.get(String(row.objectType ?? args.objectType))?.knowledgeTime;
           const ingested = field && record(row.properties)?.[field];
-          return typeof ingested === "string" && Date.parse(ingested) > Date.parse(dataTime.asOf!);
-        })) error = "此页含业务时点之后入库的记录。请用 query_ontology 按截止时间读取。";
+          return typeof ingested === "string" && Date.parse(ingested) > Date.parse(asOf);
+        })) infrastructureFailure = error = lateRecordFailure;
         else if (rows && !JSON.stringify(envelope).includes(token)) entry.rows = rows;
         else error = "MCP 工具结果格式无效或含凭证";
       }
@@ -183,6 +186,7 @@ export async function openOntology(allowedTools: readonly string[] | "discover",
   const call = async (name: string, args: Fields, signal?: AbortSignal, reuse = false) => {
     if (infrastructureFailure) throw new Error(infrastructureFailure);
     signal?.throwIfAborted();
+    if (asOf && timedReads.has(name)) args = { ...args, knownAt: asOf };
     const query = name === "search_objects" ? record(args.query) : undefined;
     const provenance = voucherFields(roles.get(String(args.objectType)));
     if (provenance.length && Array.isArray(query?.select) && query.select.length) {
@@ -227,7 +231,6 @@ export async function openOntology(allowedTools: readonly string[] | "discover",
       return definition;
     }
     const definitions = dynamic ? available.filter(t => t.annotations?.readOnlyHint === true) : [...new Set(allowedTools)].map(readable);
-    let asOf: string;
     let catalog: Fields[] = [];
     if ("objectType" in dataTime) {
       const { objectType, property } = dataTime;
@@ -254,6 +257,7 @@ export async function openOntology(allowedTools: readonly string[] | "discover",
         cursor = page.nextCursor;
       }
       asOf = dataTime.asOf ?? (typeof baseline.asOf === "string" ? baseline.asOf : "");
+      roles = rolesOf(catalog);
       const first = catalog[0];
       // Older platforms report the scope fingerprint only on instance reads.
       if (first && !baseline.scopeFingerprint && definitions.some(def => def.name === "search_objects")) {
@@ -265,7 +269,6 @@ export async function openOntology(allowedTools: readonly string[] | "discover",
       }
       if (asOf && (!/(Z|[+-]\d{2}:\d{2})$/.test(asOf) || !Number.isFinite(Date.parse(asOf)))) throw new Error("业务时点须包含日期、时间和时区。");
     }
-    if (dynamic) roles = rolesOf(catalog);
     const readContext = baseline;
     const tools: AgentTool[] = definitions.map(({ name, title, description, inputSchema, outputSchema }) => {
       const properties = record(inputSchema.properties);

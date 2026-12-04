@@ -1,4 +1,5 @@
 import { runTurn } from "./live.ts";
+import { lateRecordFailure } from "./ontology.ts";
 import { configuredModel } from "./model.ts";
 import type { TurnFailure, TurnRequest, TurnResponse } from "./worker-protocol.ts";
 
@@ -17,7 +18,9 @@ export async function handleTurn({ question, asOf, timeZone, memory, reasoningEf
   const turn = await runTurn(question, { web: true, "as-of": asOf, "time-zone": timeZone, model, reasoningEffort }, memory ?? undefined);
   const { failureKind } = turn.result;
   if (failureKind === "model") return { error: "AGENT_MODEL_FAILED" };
-  if (failureKind === "infrastructure") return { error: "AGENT_UNAVAILABLE" };
+  if (failureKind === "infrastructure") {
+    return { error: turn.result.failure === lateRecordFailure ? "AGENT_KNOWLEDGE_TIME_VIOLATION" : "AGENT_UNAVAILABLE" };
+  }
   if (failureKind === "render") return { error: "AGENT_BAD_RESPONSE" };
 
   if (typeof turn.version !== "number" || typeof turn.scopeFingerprint !== "string" || !turn.scopeFingerprint)
@@ -38,8 +41,9 @@ export async function handleTurn({ question, asOf, timeZone, memory, reasoningEf
     reasoningEffort: turn.reasoningEffort,
     responseModel: turn.result.responseModel,
     ...(process.env.ONTOLOGY_AGENT_RUNS_DIR && { reads: turn.calls.filter(call => !call.setup)
-      .map(({ id, tool, requestId, arguments: args, implementation, total, rows, error }) =>
+      .map(({ id, tool, requestId, arguments: args, implementation, total, rows, error, readContext }) =>
         ({ id, tool, requestId, arguments: args, implementation, total: total ?? rows.length, ...(error && { error }),
+          ...(Array.isArray(readContext?.knownAtUnapplied) && { knownAtUnapplied: readContext.knownAtUnapplied }),
           ...groundingFor(id, turn.mentions) })) }),
     scopeFingerprint: turn.scopeFingerprint,
     memory: turn.nextMemory ?? null,

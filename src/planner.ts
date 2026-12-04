@@ -1,4 +1,3 @@
-import { propertyRoles } from "./roles.ts";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import type { openOntology } from "./ontology.ts";
 
@@ -77,12 +76,8 @@ function leaf(p: Fields | undefined, condition: Condition) {
   return { property: condition.property, op, value };
 }
 
-export function knowledgeCutoff(doc: Fields | undefined, at: string) {
-  const field = propertyRoles(doc).knowledgeTime;
-  if (at && field) return { property: field, op: "lte", value: new Date(at).toISOString() };
-}
 const branch = (type: string): Branch => ({ type, predicates: [], children: new Map() });
-export function planFilter(types: Map<string, Fields>, edges: Map<string, Edge[]>, start: string, conditions: Condition[], at: string) {
+export function planFilter(types: Map<string, Fields>, edges: Map<string, Edge[]>, start: string, conditions: Condition[]) {
   if (!types.has(start)) throw new Error("目标类型不在当前消费目录中。");
   const root = branch(start);
   for (const term of conditions) {
@@ -97,8 +92,6 @@ export function planFilter(types: Map<string, Fields>, edges: Map<string, Edge[]
   }
   function compile(b: Branch): Fields | undefined {
     const parts = [...b.predicates];
-    const cutoff = knowledgeCutoff(types.get(b.type), at);
-    if (cutoff) parts.push(cutoff);
     for (const [side, child] of b.children) parts.push({ related: { side, quantifier: "any", filter: compile(child) } });
     return parts.length > 1 ? { all: parts } : parts[0];
   }
@@ -139,7 +132,7 @@ export function createQueryTool(session: Session, onUnique: (type: string, row: 
   } };
   return {
     name: "query_ontology", label: "按本体关系查对象",
-    description: "查对象、原始凭证、跨对象条件或沿关系追查。填要返回的类型和 where 条件；程序选唯一路径、合并同一关系上的条件、校验字段类型及本次入库截止时间。关系有多个角色时会列出方向名。返回完整平台回执，可直接引用。也可用已读对象的类型、主键作为关联条件。",
+    description: "查对象、原始凭证、跨对象条件或沿关系追查。填要返回的类型和 where 条件；程序选唯一路径、合并同一关系上的条件并校验字段类型。平台按会话时点读取。关系有多个角色时会列出方向名。返回完整平台回执，可直接引用。也可用已读对象的类型、主键作为关联条件。",
     parameters: { type: "object", required: ["type", "where"], additionalProperties: false, properties: {
       type: { type: "string" }, where: { type: "array", maxItems: 12, items: condition },
       select: { type: "array", items: { type: "string" }, minItems: 1, uniqueItems: true }, cursor: { type: "string" },
@@ -159,7 +152,7 @@ export function createQueryTool(session: Session, onUnique: (type: string, row: 
       const doc = types.get(args.type);
       if (args.select?.some(p => !doc || !fields(doc).has(p))) throw new Error("投影字段须来自目标类型。");
       const index = edges ?? new Map<string, Edge[]>();
-      const planned = planFilter(types, index, args.type, args.where, session.asOf);
+      const planned = planFilter(types, index, args.type, args.where);
       const filter = planned && await fitFilter(session, types, index, args.type, planned, signal);
       const query = { ...(filter && { filter }), ...(args.select && { select: args.select }), ...(args.cursor && { cursor: args.cursor }), pageSize: 50 };
       const found = await session.lookup("search_objects", { objectType: args.type, query }, signal);

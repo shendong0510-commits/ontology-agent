@@ -1,10 +1,9 @@
 import type { CallRecord, openOntology } from "./ontology.ts";
 import { propertyRoles } from "./roles.ts";
-import { knowledgeCutoff } from "./planner.ts";
 import { entityReference, type Entity, type Submission } from "./receipts.ts";
 
 type Fields = Record<string, unknown>;
-type Session = Pick<Awaited<ReturnType<typeof openOntology>>, "lookup" | "asOf">;
+type Session = Pick<Awaited<ReturnType<typeof openOntology>>, "lookup">;
 type Match = Entity & { row: number };
 export interface Resolution {
   type: string;
@@ -91,9 +90,8 @@ export async function resolveMention(session: Session, doc: Fields, term: string
   const fields = [...new Set([key, title])];
   const props = new Map<string, Fields>((Array.isArray(doc.properties) ? doc.properties : []).map(p => [p.apiName, p]));
   const base = (field: string) => obj(props.get(field)?.dataType)?.base;
-  const cutoff = knowledgeCutoff(doc, session.asOf);
   const read = (filter: Fields, pageSize: number) => session.lookup("search_objects", {
-    objectType: type, query: { filter: cutoff ? { all: [filter, cutoff] } : filter, pageSize, select: fields },
+    objectType: type, query: { filter, pageSize, select: fields },
   }, signal);
   const predicates = fields.flatMap(property => {
     if (base(property) !== "integer") return [{ property, op: "eq", value: term as string | number }];

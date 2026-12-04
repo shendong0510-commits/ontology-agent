@@ -40,7 +40,7 @@ function fromPages(...pages: Page[]) {
   return { session, calls };
 }
 
-test("names nominate real candidate rows, preserving their order and the historical cutoff", async () => {
+test("name resolution keeps candidate order and sends only identity predicates", async () => {
   const { session, calls } = fromPages({ rows: [] }, { rows: [
     row("X0", "维修间照明"), row("X1", "维修南区泵"), row("X2", "维修北区泵"),
   ] });
@@ -48,9 +48,9 @@ test("names nominate real candidate rows, preserving their order and the histori
   assert.equal(match.status, "similar");
   assert.deepEqual(match.candidates.map(c => [c.key, c.row]), [["X1", 1], ["X2", 2]]);
   for (const call of calls) {
-    const q = call.arguments.query as { select: string[]; filter: { all: object[] } };
+    const q = call.arguments.query as { select: string[]; filter: object };
     assert.deepEqual(q.select, ["code", "name"]);
-    assert.deepEqual(q.filter.all[1], { property: "ingestedAt", op: "lte", value: asOf });
+    assert.doesNotMatch(JSON.stringify(q.filter), /ingestedAt/);
   }
   const pick = clarificationFor([match])!;
   assert.deepEqual(pick.sources, [{ call: "c2", rows: [1, 2] }]);
