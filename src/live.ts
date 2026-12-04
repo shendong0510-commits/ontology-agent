@@ -9,12 +9,12 @@ import { configuredModel, selectModel } from "./model.ts";
 import { runsRoot } from "./run-directory.ts";
 import { openOntology } from "./ontology.ts";
 import { createQueryTool } from "./planner.ts";
-import { vocabularyMatches } from "./grounding.ts";
+import { prefetch } from "./turn/prefetch.ts";
 import { renderReceipts, type Submission } from "./receipts.ts";
 import { presentWeb, type WebSubmission } from "./web-receipts.ts";
 import { guardTools } from "./turn/guards.ts";
 import { nextMemory, prepareTurn, type WorkingMemory } from "./turn/memory.ts";
-import { buildInstructions } from "./turn/prompt.ts";
+import { buildInstructions, catalogLayout } from "./turn/prompt.ts";
 import { createResolver } from "./turn/resolver.ts";
 import { answerSchema, turnVerification, webAnswerSchema } from "./turn/verify.ts";
 
@@ -37,14 +37,16 @@ export async function runTurn(question: string, input: Options, memory?: Working
     const resolution = createResolver(session, turn);
     const planner = session.tools.some(tool => tool.name === "search_objects")
       ? createQueryTool(session, resolution.confirmRow) : undefined;
+    const layout = catalogLayout(session.catalog);
+    const anchors = await prefetch(session, question);
     const instructions = buildInstructions({
-      ...turn, catalog: session.catalog, guidance: session.guidance, vocabulary: vocabularyMatches(session.catalog, turn.task),
+      ...turn, catalog: session.catalog, guidance: session.guidance, layout, question: turn.task, anchors: anchors.hints,
       tz, asOf: session.asOf, web: input.web,
     });
     let presentation: ReturnType<typeof presentWeb> | undefined;
     const result = await ask({
       question,
-      instructions,
+      instructions, includesSessionTime: true,
       answerSchema: input.web ? webAnswerSchema : answerSchema,
       asOf: session.asOf || "需明确",
       timeZone: tz,
@@ -72,6 +74,8 @@ export async function runTurn(question: string, input: Options, memory?: Working
       calls: session.calls,
       mentions: [...resolution.mentions.values()],
       stamp: turn.signature,
+      catalogTier: layout.tier,
+      prefetch: { elapsedMs: anchors.elapsedMs, calls: anchors.calls },
       scopeFingerprint,
       entities: stored.entities,
       candidates: stored.candidates,

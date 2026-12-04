@@ -22,6 +22,7 @@ type ToolMetrics = { tool: string; durationMs?: number; call?: string; isError: 
 interface AskOptions extends RenderContext {
   question: string;
   instructions: string;
+  includesSessionTime?: boolean;
   answerSchema: object;
   tools: AgentTool[];
   model: Model<Api>;
@@ -41,7 +42,7 @@ export async function ask(options: AskOptions) {
   const evidenceHint = options.verify ? "按 submit_answer 的参数说明引用查询回执。" : "证据用返回的调用编号和零基行号。";
   const systemPrompt = `事实只用实际工具结果。${evidenceHint}
 收齐证据后调用 submit_answer 交卷。核对失败时根据工具反馈改一次。
-当前数据时刻：${asOf}\n\n${options.instructions}`;
+${options.includesSessionTime ? "" : `当前数据时刻：${asOf}\n\n`}${options.instructions}`;
   const steps: ReturnType<typeof snapshotTurn>[] = [];
   let answer: Answer | undefined;
   let attempts = 0;

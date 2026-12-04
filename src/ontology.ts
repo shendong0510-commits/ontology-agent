@@ -326,7 +326,21 @@ export async function openOntology(allowedTools: readonly string[] | "discover",
       }
       return result;
     }
-    return { tools, calls, asOf, lookup, redact, catalog, guidance, definitions, readContext,
+    // Optional hints never enter the evidence ledger or the normal read retry cache.
+    const hintPage = async (name: "describe_ontology" | "find_objects", args: Fields, signal: AbortSignal): Promise<Fields[]> => {
+      readable(name);
+      if (JSON.stringify(args).includes(token)) return [];
+      const input = name === "find_objects" && asOf ? { ...args, knownAt: asOf } : args;
+      const reply = await client.callTool(name, input, { signal });
+      const envelope = record(reply.structuredContent), data = record(envelope?.data);
+      const context = record(data?.readContext ?? envelope?.readContext);
+      if (reply.isError || !data || !context || context.profileId !== readContext?.profileId ||
+          context.ontologyVersion !== readContext?.ontologyVersion ||
+          ((name === "find_objects" || context.scopeFingerprint != null) && context.scopeFingerprint !== readContext?.scopeFingerprint) ||
+          JSON.stringify(data).includes(token)) return [];
+      return rowsOf(name, data) ?? [];
+    };
+    return { tools, calls, asOf, lookup, hintPage, redact, catalog, guidance, definitions, readContext,
       failure: () => infrastructureFailure, profile, close: () => client.close() };
   } catch (error) {
     await client.close();

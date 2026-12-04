@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { vocabularyMatches } from "../src/grounding.ts";
-import { buildInstructions } from "../src/turn/prompt.ts";
+import { buildInstructions, catalogLayout, promptLayers } from "../src/turn/prompt.ts";
 
 const catalog = [
   { apiName: "Asset", displayName: "设备", primaryKey: "code", titleProperty: "name", properties: [{ apiName: "code" }, { apiName: "name" }] },
@@ -23,7 +22,7 @@ for (const web of [false, true]) {
     const task = memory.pendingQuestion + "\n用户对这次澄清的回复：" + question;
     const chosen = candidates[1];
     const input = {
-      catalog, asOf, tz, web, vocabulary: vocabularyMatches(catalog, task),
+      catalog, asOf, tz, web, question: task, layout: catalogLayout(catalog),
       currentMemory: memory, prior: [...memory.entities, chosen], candidates, chosen,
     };
     const general = buildInstructions(input);
@@ -31,7 +30,10 @@ for (const web of [false, true]) {
     assert.ok(general.includes(memory.pendingQuestion));
     assert.equal(general.includes("领域口径"), false);
     const guide = { text: "以登记时点为准。", scope: "LocalRead", scopeVersion: 6 };
-    assert.equal(buildInstructions({ ...input, guidance: guide }),
-      general + "\n\n以下是平台为当前消费范围发布的领域口径（范围 LocalRead，版本 6）。与上面的通用规则冲突时，以通用规则为准。\n" + guide.text);
+    const layers = promptLayers({ ...input, guidance: guide });
+    assert.match(layers[2], /范围 LocalRead，版本 6.*通用规则为准。\n以登记时点为准。/s);
+    const next = promptLayers({ ...input, guidance: guide, question: "另一个问题", asOf: "2031-01-01T00:00:00Z", prior: [] });
+    assert.deepEqual(layers.slice(0,3), next.slice(0,3));
+    assert.notEqual(layers[3], next[3]);
   });
 }

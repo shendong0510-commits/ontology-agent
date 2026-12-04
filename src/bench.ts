@@ -149,6 +149,7 @@ export async function runBenchmark(options: Options, run = invoke) {
   }));
   const report = {
     outcome: stopDetail === undefined ? "completed" : "stopped", stopReason: stopDetail === undefined ? null : stage, stopDetail,
+    ablations: (process.env.ONTOLOGY_AGENT_ABLATE ?? "").split(",").map(s => s.trim()).filter(s => s === "prefetch"),
     mode: options.live ? "live" : "content", model, split: questions[0].split, repeat, maxCost, estimatedCost, passedQuestions: scored.filter(result => result.passed).length, questions: scored,
   };
   const reportFile = join(output, "report.json");
@@ -171,7 +172,7 @@ export async function runBenchmark(options: Options, run = invoke) {
   }
   lines.push("", `平均工具调用次数 ${counted.length ? (counted.reduce((n, a) => n + a.toolCalls!, 0) / counted.length).toFixed(2) : "未测量"}。`,
     `端到端耗时 p50 ${timed(.50)}，p95 ${timed(.95)}。已记录的估算费用为 ${estimatedCost} 美元。`,
-    "离线篡改和调用轨迹见同一题集的 tamper 报告。此轮未测缓存命中率和消融差异。");
+    options.live ? `预检索${report.ablations.includes("prefetch") ? "关闭" : "开启"}。离线篡改和调用轨迹见同一题集的 tamper 报告。` : "固定作业按其自身工具契约运行。");
   if (stopDetail) lines.push("", "停止原因：" + stopDetail);
   await writeFile(join(output, "report.md"), lines.join("\n") + "\n", "utf8");
   return { report, reportFile };
