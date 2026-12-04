@@ -1,5 +1,9 @@
 # 贡献指南
 
+每份需求从 `main` 新建 `req/<编号>-<短名>` 分支，并在该分支提交改动。
+需求规定的检查通过后，将分支合并回 `main`，再把 `main` 推送到 `origin/main`。
+推送成功后，删除已合并的本地需求分支。
+
 使用 Node.js 24，在仓库根目录运行 `npm ci`。`npm run check` 执行 TypeScript 类型检查和 Node 测试，使用本地模型响应和测试 MCP。只改凭证渲染时，可先运行 `node --test test/web-receipts.test.ts`。
 
 | 改动 | 源码 | 回归测试 |
