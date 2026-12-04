@@ -20,7 +20,7 @@ test("compare, follow up, and traverse a same-type relationship without losing t
   const prior = [{type:"Ticket",key:"T-100"}];
   assert.equal(checkAnswerSubjects(answer("c2", [1]), [page], types, "这一笔是什么时候？", prior).length, 1);
   assert.deepEqual(checkAnswerSubjects(answer("c2", [0]), [page], types, "这一笔是什么时候？", prior), []);
-  const next = { ...lookup("c3",["T-200"]), tool:"traverse_link", arguments:{objectType:"Ticket",primaryKey:"T-100",linkSide:"parent"} };
+  const next = { ...lookup("c3",["T-200"]), tool:"traverse_link", arguments:{object:{objectType:"Ticket",primaryKey:"T-100"},side:"parent"} };
   assert.deepEqual(checkAnswerSubjects(answer("c3"), [page,next], types, "查 T-100 的上一级", prior), []);
   assert.deepEqual(checkAnswerSubjects(answer("c2"), [page], types, "列出全部记录", prior), []);
 });

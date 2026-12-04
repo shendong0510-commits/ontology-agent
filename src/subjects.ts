@@ -64,7 +64,9 @@ export function checkAnswerSubjects(answer: Submission, calls: readonly CallReco
   // A traversal from an established subject also proves its returned neighbours,
   // including a parent or child of the same object type.
   for (const call of successful) {
-    if (call.tool !== "traverse_link" || !expected.get(String(call.arguments.objectType))?.has(String(call.arguments.primaryKey))) continue;
+    if (call.tool !== "traverse_link") continue;
+    const start = record(call.arguments.object);
+    if (!start || !expected.get(String(start.objectType))?.has(String(start.primaryKey))) continue;
     for (const row of call.rows) { const ref = entityReference(row); if (ref) allow(ref.type, ref.key); }
   }
   return selectedSubjects(answer, calls).some(ref => expected.has(ref.type) && !expected.get(ref.type)!.has(ref.key))
