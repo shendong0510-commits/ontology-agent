@@ -2,6 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { resolveCalendar, resolveDayPeriod } from "../src/day-period.ts";
 import { candidateKeys, candidateRule } from "../src/turn/candidate-scope.ts";
+import { guardTools, type Session } from "../src/turn/guards.ts";
+import { verifySubmission } from "../src/turn/verify.ts";
+import type { CallRecord } from "../src/ontology.ts";
 import { rankedFunctions } from "../src/turn/verified-questions.ts";
 
 test("ranks only published function examples and skips unrelated text", () => {
@@ -40,4 +43,23 @@ test("restricts candidates using the published plant and demand day, keeping all
     { property: "due", op: "gte", value: date.gte }, { property: "due", op: "lt", value: date.lt },
     { any: [{ property: "siteId", op: "eq", value: "north" }] },
   ] });
+});
+
+test("scopes direct candidate reads and rejects choices taken from an unrelated catalog page", async () => {
+  let argumentsSeen: unknown;
+  const session = { tools: [{ name: "find_objects", async execute(_id: string, args: unknown) {
+    argumentsSeen = args; return { content: [], details: {} };
+  } }] } as unknown as Session;
+  const [find] = guardTools(session, false, new Map(), async () => ["A", "B"]);
+  await find.execute("lookup", { objectType: "Item", text: "配件" });
+  assert.deepEqual(argumentsSeen, { objectType: "Item", text: "配件", primaryKeys: ["A", "B"] });
+  const page = { id: "c1", tool: "search_objects", arguments: { objectType: "Item" },
+    requestId: "r1", readContext: { ontologyVersion: 1 },
+    rows: ["A", "B", "Z"].map(key => ({ objectType: "Item", primaryKey: key, title: key, properties: {} })),
+  } as CallRecord;
+  const context = { question: "今天选哪个配件", zone: "UTC", types: new Map(), ambiguousReads: new Set<string>(),
+    allowsChoice: (entity: { key: string }) => ["A","B"].includes(entity.key) };
+  const answer = (rows: number[]) => ({ mode: "clarify", reason: "需要明确对象", sources: [{ call: "c1", rows }] });
+  assert.deepEqual(verifySubmission(answer([0,1]), [page], context).errors, []);
+  assert.match(verifySubmission(answer([0,2]), [page], context).errors.join(" "), /范围内/u);
 });

@@ -89,7 +89,7 @@ async function runTurnOnce(question: string, input: Options, memory?: WorkingMem
         ...opts, timeoutMs: 60_000, maxRetries: 0,
         fetch: (url, init) => fetch(url, { ...init, redirect: "error" }),
       }) }),
-      tools: [resolution.resolver, ...(planner ? [planner] : []), ...guardTools(session, input.web, resolution.resolved)],
+      tools: [resolution.resolver, ...(planner ? [planner] : []), ...guardTools(session, input.web, resolution.resolved, resolution.keysForFind)],
       calls: session.calls,
       thinkingLevel: effort,
       stopRequested: session.failure,

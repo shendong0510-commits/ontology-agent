@@ -2,8 +2,8 @@ import type { DayPeriod } from "../day-period.ts";
 import { actionFromReceipt } from "../action-preview.ts";
 import type { ask } from "../agent.ts";
 import type { CallRecord } from "../ontology.ts";
-import { checkRequestedIds, clarificationFor } from "../grounding.ts";
-import { checkSources, conversationActs, type Entity, type Submission } from "../receipts.ts";
+import { checkRequestedIds, clarificationFor, identifier } from "../grounding.ts";
+import { checkSources, clarificationCandidates, conversationActs, type Entity, type Submission } from "../receipts.ts";
 import { checkAnswerSubjects } from "../subjects.ts";
 import { checkWindow, inferredPeriodWindow, windowSchema } from "../window.ts";
 import { checkHighlights, highlightSchema, type WebSubmission } from "../web-receipts.ts";
@@ -65,7 +65,7 @@ export const webAnswerSchema = { ...answerSchema, properties: { ...answerSchema.
 export function verifySubmission(candidate: unknown, calls: readonly CallRecord[], context: {
   question: string; types: Map<string, Fields>; zone: string; ambiguousReads: ReadonlySet<string>;
   web?: boolean; prior?: readonly Pick<Entity, "type" | "key">[]; located?: readonly Entity[]; period?: DayPeriod;
-  fromUser?: (term: string) => boolean;
+  fromUser?: (term: string) => boolean; allowsChoice?: (entity: Entity) => boolean;
 }) {
   const ref = rec(candidate)?.action;
   if (ref !== undefined && (rec(candidate)?.mode === "conversation" || typeof rec(ref)?.call !== "string" ||
@@ -79,6 +79,15 @@ export function verifySubmission(candidate: unknown, calls: readonly CallRecord[
   })) errors.push("该定位词来自查询结果。请用已经核实的业务明细作答。");
   if (!errors.length && answer.mode === "clarify" && answer.reason === "需要明确对象" && context.ambiguousReads.size &&
       !answer.sources.some(s => context.ambiguousReads.has(s.call))) errors.push("请引用本轮需要确认的候选记录。");
+  if (!errors.length && answer.mode === "clarify" && context.allowsChoice) {
+    const candidates = clarificationCandidates(answer, calls);
+    const codeLookup = answer.sources.every(s => {
+      const call = calls.find(c => c.id === s.call);
+      return call?.tool === "find_objects" && identifier(String(call.arguments.text));
+    });
+    if (!codeLookup && candidates.some(e => !context.allowsChoice!(e)))
+      errors.push("请用 resolve_object 按本轮问题的对象范围和日期核对候选，只引用范围内的记录。");
+  }
   if (!errors.length) errors.push(...checkRequestedIds(answer, calls, context.types, context.question));
   if (!errors.length) errors.push(...checkAnswerSubjects(answer, calls, context.types, context.question, context.prior, context.located));
   const windowErrors = errors.length ? [] : checkWindow(answer, calls, context.types, context.period);
@@ -110,7 +119,7 @@ export function turnVerification(
         return { mode: "clarify", reason: "需补充业务条件", sources: [] };
     },
     verify: (candidate, calls) => {
-      const checked = verifySubmission(candidate, calls, { question: task, types: typeDocs, zone: tz, ambiguousReads, web, period, fromUser: resolution.fromUser,
+      const checked = verifySubmission(candidate, calls, { question: task, types: typeDocs, zone: tz, ambiguousReads, web, period, fromUser: resolution.fromUser, allowsChoice: resolution.allowsChoice,
         located: [...resolution.mentions.values()].filter(m => m.nameMatch && m.candidates.length === 1).map(m => m.candidates[0]),
         prior: chosen ? [chosen] : currentMemory?.subjects ?? prior });
       windowRejected ||= checked.windowRejected;

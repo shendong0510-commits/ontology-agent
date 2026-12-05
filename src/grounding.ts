@@ -23,7 +23,7 @@ const normalized = (value: string) => value.normalize("NFKC").toLowerCase().repl
 const labelsOf = (field: Fields): string[] =>
   [field.displayName, ...(Array.isArray(field.aliases) ? field.aliases : [])].filter((v): v is string => typeof v === "string" && v.trim() !== "");
 // Preserve punctuation and case in identifiers. A nearby number can be a different order.
-function identifier(text: string) {
+export function identifier(text: string) {
   const value = text.normalize("NFKC");
   return /^(?=.*\d)[a-z\d][a-z\d/_.:-]*$/i.test(value) || /^[A-Z]+(?:[-_/][A-Z]+)+$/.test(value);
 }

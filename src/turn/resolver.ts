@@ -1,7 +1,7 @@
 import { candidateKeys, candidateRule } from "./candidate-scope.ts";
 import type { CalendarRange } from "../day-period.ts";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
-import { resolveMention, resolveType, type Resolution } from "../grounding.ts";
+import { identifier, resolveMention, resolveType, type Resolution } from "../grounding.ts";
 import { earlierToolResults } from "../ontology.ts";
 import type { Entity } from "../receipts.ts";
 import { rec, type Fields, type Session } from "./guards.ts";
@@ -28,8 +28,28 @@ function readContains(value: unknown, type: string, term: string): boolean {
 export function createResolver(session: Session, turn: TurnContext, calendar?: CalendarRange) {
   const { question, currentMemory, prior, chosen, typeDocs } = turn;
   const rule = candidateRule(session.guidance);
-  let scopedKeys: (string | number)[] | undefined;
+  let eligible: Promise<(string | number)[] | undefined> | undefined;
+  let checked = false;
+  let selected: Set<string> | undefined;
   const fromUser = (term: string) => inQuestion(question, term) || inQuestion(currentMemory?.pendingQuestion, term);
+  async function keysForFind(type: string, term: string, signal?: AbortSignal) {
+    if (!rule || type !== rule.type || !fromUser(term) || identifier(term)) return;
+    eligible ??= candidateKeys(session, rule, turn.task, calendar, signal);
+    try {
+      const keys = await eligible;
+      selected = keys && new Set(keys.map(String));
+      checked = true;
+      return keys;
+    } catch (error) {
+      eligible = undefined;
+      throw error;
+    }
+  }
+
+  function allowsChoice(entity: Entity) {
+    return entity.type !== rule?.type || (checked && (!selected || selected.has(entity.key)));
+  }
+
   const resolved = new Map<string, Entity>();
   const mentions = new Map<string, Resolution>();
   const pendingMentions = new Map<string, Resolution>();
@@ -58,9 +78,8 @@ export function createResolver(session: Session, turn: TurnContext, calendar?: C
         await earlierToolResults();
         if (!fromRead()) throw new Error("定位词须来自当前问题、已走过的关系或本会话确认的对象。");
       }
-      const scoped = userMention && rule?.type === type && !/[A-Za-z].*\d|\d.*[A-Za-z]/u.test(term);
-      if (scoped && !scopedKeys) scopedKeys = await candidateKeys(session, rule!, turn.task, calendar, signal);
-      const match = await resolveMention(session, doc, term, signal, scoped ? scopedKeys : undefined);
+      const keys = await keysForFind(type, term, signal);
+      const match = await resolveMention(session, doc, term, signal, keys);
       await earlierToolResults(); // Apply choices in question order even if the second lookup is faster.
       const mention = JSON.stringify([type, term]);
       if (userMention) mentions.set(mention, match);
@@ -94,5 +113,5 @@ export function createResolver(session: Session, turn: TurnContext, calendar?: C
     const key = String(row.primaryKey);
     resolved.set(type + "/" + key, { type, key, title: String(row.title ?? key) });
   }
-  return { resolver, resolved, mentions, pendingMentions, hasPending, ambiguousReads, confirmRow, fromUser };
+  return { resolver, resolved, mentions, pendingMentions, hasPending, ambiguousReads, confirmRow, fromUser, keysForFind, allowsChoice };
 }

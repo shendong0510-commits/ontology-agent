@@ -7,8 +7,19 @@ export type Session = Awaited<ReturnType<typeof openOntology>>;
 export const rec = (x: unknown): Fields | undefined =>
   typeof x === "object" && x !== null && !Array.isArray(x) ? (x as Fields) : undefined;
 
-export function guardTools(session: Session, web: boolean | undefined, resolved: ReadonlyMap<string, Entity>) {
+export function guardTools(session: Session, web: boolean | undefined, resolved: ReadonlyMap<string, Entity>,
+  keysForFind?: (type: string, term: string, signal?: AbortSignal) => Promise<(string | number)[] | undefined>) {
   return session.tools.map((tool) => {
+    if (tool.name === "find_objects" && keysForFind) {
+      return {
+        ...tool,
+        async execute(id, args, signal, onUpdate) {
+          const data = args as Fields;
+          const keys = await keysForFind(String(data.objectType), String(data.text), signal);
+          return tool.execute(id, keys ? { ...data, primaryKeys: keys } : args, signal, onUpdate);
+        },
+      } satisfies AgentTool;
+    }
     if (!tool.name.startsWith("fn_")) {
       if (!web) return tool;
       return {
