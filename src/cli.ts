@@ -153,7 +153,7 @@ async function runContent(dir: string, question: string, locating: boolean, mode
   }
 }
 
-main().catch((error: unknown) => {
+await main().catch((error: unknown) => {
   const message = error instanceof Error ? error.message : "运行出错。";
   const token = process.env.ONTOLOGY_CONSUMER_TOKEN;
   console.error(token ? message.replaceAll(token, "[已隐藏]") : message);

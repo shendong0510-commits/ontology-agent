@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -119,6 +120,32 @@ test("live benchmarks run the normal CLI, grade the final reply and charge every
   assert.equal(attempt.invalidToolCalls, 1);
   assert.equal(attempt.actualModel, "sample-version");
   assert.deepEqual(attempt.turns, [{ elapsedMs: 90, toolCalls: 1 }, { elapsedMs: 91, toolCalls: 1 }]);
+});
+
+test("a child that exits before writing a trace keeps its stderr and reports the missing turn", async t => {
+  const { options } = await fixture(t);
+  const asOf = "2030-01-01T14:00:00Z";
+  await writeFile(join(options.questions, "questions.json"), JSON.stringify([
+    { id: "one", split: "development", question: "到货了吗？", timeZone: "UTC", asOf },
+  ]));
+  const cli = join(options.questions, "fail.mjs");
+  await writeFile(cli, 'console.error("synthetic failure", process.env.BENCH_TEST_API_KEY); process.exitCode = 1;');
+  const old = process.env.BENCH_TEST_API_KEY;
+  process.env.BENCH_TEST_API_KEY = "synthetic-bench-secret";
+  t.after(() => {
+    if (old === undefined) delete process.env.BENCH_TEST_API_KEY;
+    else process.env.BENCH_TEST_API_KEY = old;
+  });
+  const { report } = await runBenchmark({ ...options, live: true, repeat: 1, cli }, async (exe, args) => {
+    if (args[0] !== cli) return { code: 0, stdout: "" };
+    const child = spawnSync(exe, args, { encoding: "utf8" });
+    return { code: child.status, stdout: child.stdout, stderr: child.stderr };
+  });
+  assert.equal(report.stopReason, "infrastructure");
+  assert.ok(report.stopDetail?.includes("0/1 份答卷记录（exit=1）"));
+  const log = await readFile(join(options.output, "one-1.stderr.log"), "utf8");
+  assert.ok(log.includes("synthetic failure [已隐藏]"));
+  assert.match(log, /exit=1/);
 });
 
 test("cost gate stops before another attempt and retains completed results", async t => {

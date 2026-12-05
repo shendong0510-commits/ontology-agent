@@ -22,9 +22,20 @@ type AskMetrics = Awaited<ReturnType<typeof import("./agent.ts").ask>>;
 type Metrics = Pick<AskMetrics, "steps" | "failure" | "failureKind"> & { model: string; outcome: string; mcpTimings: unknown[] };
 type Grade = { passed: boolean; checks: { name: string; passed: boolean; detail: string }[] };
 const amount = (value: number) => Number.isFinite(value) && value >= 0;
-async function invoke(exe: string, args: string[], capture?: boolean, input?: string) {
-  const result = spawnSync(exe, args, { input, encoding: "utf8", stdio: [input ? "pipe" : "ignore", capture ? "pipe" : "ignore", "inherit"] });
-  return { code: result.status, stdout: result.stdout ?? "" };
+type ChildResult = { code: number | null; stdout: string; stderr?: string; signal?: string | null; error?: string };
+async function invoke(exe: string, args: string[], capture?: boolean, input?: string, diagnostic = false): Promise<ChildResult> {
+  const result = spawnSync(exe, args, { input, encoding: "utf8", maxBuffer: 4 * 1024 * 1024,
+    env: diagnostic ? { ...process.env, ONTOLOGY_BENCH_DIAGNOSTICS: "1" } : process.env,
+    stdio: [input ? "pipe" : "ignore", capture ? "pipe" : "ignore", diagnostic ? "pipe" : "inherit"] });
+  return { code: result.status, stdout: result.stdout ?? "", stderr: result.stderr ?? "", signal: result.signal,
+    error: result.error?.message };
+}
+
+function redactDiagnostic(message: string) {
+  for (const [name, value] of Object.entries(process.env)) {
+    if (value && /(?:_API_KEY|_TOKEN|_GATEWAY_KEY)$/i.test(name)) message = message.replaceAll(value, "[已隐藏]");
+  }
+  return message;
 }
 
 type Trace = Pick<Metrics, "steps" | "outcome" | "failure" | "failureKind"> & {
@@ -34,15 +45,30 @@ type Trace = Pick<Metrics, "steps" | "outcome" | "failure" | "failureKind"> & {
 async function liveRun(run: typeof invoke, cli: string, question: Question, model: string, dir: string) {
   const prompts = [question.question, ...(question.followUps ?? [])];
   const chat = prompts.length > 1;
-  const { code } = await run(process.execPath, [cli, "--model", model, "--as-of", question.asOf!, "--time-zone", question.timeZone!,
-    "--run-dir", dir, "--", ...(chat ? ["chat"] : ["ask", prompts[0]])], false, chat ? [...prompts, "/exit", ""].join("\n") : undefined);
-  const traces = await Promise.all((await readdir(dir, { withFileTypes: true })).filter(d => d.isDirectory() && d.name.startsWith("answer-")).map(async d => {
-    const path = join(dir, d.name);
-    const trace: Trace = JSON.parse(await readFile(join(path, "trace.json"), "utf8"));
-    return { path, trace };
-  }));
+  const child = await run(process.execPath, [cli, "--model", model, "--as-of", question.asOf!, "--time-zone", question.timeZone!,
+    "--run-dir", dir, "--", ...(chat ? ["chat"] : ["ask", prompts[0]])], false, chat ? [...prompts, "/exit", ""].join("\n") : undefined, true);
+  const { code } = child;
+  const logFile = dir + ".stderr.log";
+  const exit = child.signal ? "signal=" + child.signal : "exit=" + (code ?? "unknown");
+  await writeFile(logFile, redactDiagnostic([child.stderr, child.error, exit].filter(Boolean).join("\n")) + "\n", "utf8");
+  if (child.error || (code !== 0 && code !== 1)) throw new Error(`问答进程异常退出（${exit}），详见 ${logFile}。`);
+  // An early CLI exit can leave the run directory absent or empty.
+  await mkdir(dir, { recursive: true });
+  const answers = (await readdir(dir, { withFileTypes: true })).filter(d => d.isDirectory() && d.name.startsWith("answer-"));
+  const traces: { path: string; trace: Trace }[] = [];
+  for (const answer of answers) {
+    const path = join(dir, answer.name);
+    let trace: Trace;
+    try { trace = JSON.parse(await readFile(join(path, "trace.json"), "utf8")); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+      throw error;
+    }
+    traces.push({ path, trace });
+  }
+  if (traces.length !== prompts.length) throw new Error(`问答进程留下 ${traces.length}/${prompts.length} 份答卷记录（${exit}），详见 ${logFile}。`);
   traces.sort((a, b) => (a.trace.turn ?? 1) - (b.trace.turn ?? 1));
-  if (traces.length !== prompts.length || traces.some(({ trace: t }, i) =>
+  if (traces.some(({ trace: t }, i) =>
     (chat && t.turn !== i + 1) || t.question !== prompts[i] || t.requestedModel !== model || t.zone !== question.timeZone ||
     Date.parse(t.asOf) !== Date.parse(question.asOf!) || t.stamp !== traces[0].trace.stamp || t.model !== traces[0].trace.model ||
     (t.responseModel ?? t.model) !== (traces[0].trace.responseModel ?? traces[0].trace.model) ||

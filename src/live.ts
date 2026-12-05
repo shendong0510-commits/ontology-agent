@@ -25,7 +25,7 @@ import { traceScope, withAgentTrace } from "./tracing.ts";
 export type { WorkingMemory } from "./turn/memory.ts";
 export { verifySubmission, webAnswerSchema } from "./turn/verify.ts";
 
-type Options = { onProgress?: (step: NonNullable<ReturnType<typeof progressStep>>) => void; model?: string; reasoningEffort?: ThinkingLevel; "as-of"?: string; "time-zone"?: string; "run-dir"?: string; web?: boolean; conversationText?: string };
+type Options = { onPhase?: (phase: string) => void; onProgress?: (step: NonNullable<ReturnType<typeof progressStep>>) => void; model?: string; reasoningEffort?: ThinkingLevel; "as-of"?: string; "time-zone"?: string; "run-dir"?: string; web?: boolean; conversationText?: string };
 
 function citedFunctions(answer: Submission | undefined, calls: CallRecord[]) {
   return [...new Set((answer?.sources ?? []).flatMap(source => {
@@ -41,6 +41,7 @@ export function runTurn(question: string, input: Options, memory?: WorkingMemory
 
 async function runTurnOnce(question: string, input: Options, memory?: WorkingMemory) {
   let notify: ((call: CallRecord) => void) | undefined;
+  input.onPhase?.("open-ontology");
   const session = await openOntology("discover", { asOf: input["as-of"] }, call => notify?.(call));
   const onProgress = input.onProgress;
   const progress: NonNullable<ReturnType<typeof progressStep>>[] = [];
@@ -52,6 +53,7 @@ async function runTurnOnce(question: string, input: Options, memory?: WorkingMem
     }
   };
   try {
+    input.onPhase?.("prepare");
     const modelSpec = configuredModel(input.model);
     const model = await selectModel(modelSpec, input.reasoningEffort);
     const effort = input.reasoningEffort ?? (model.model.provider === "deepseek" ? "high" : undefined);
@@ -78,6 +80,7 @@ async function runTurnOnce(question: string, input: Options, memory?: WorkingMem
       }),
     ].filter(Boolean).join("\n");
     let presentation: ReturnType<typeof presentWeb> | undefined;
+    input.onPhase?.("model");
     const result = await ask({
       question,
       instructions, includesSessionTime: true,
@@ -107,6 +110,7 @@ async function runTurnOnce(question: string, input: Options, memory?: WorkingMem
         return presentation.message;
       },
     });
+    input.onPhase?.("assemble");
     const stored = nextMemory(result.answer as Submission | undefined, session, turn, resolution.resolved, resolution.hasPending);
     traceScope.getStore()?.turn.outcome(stored.outcome, result.failureKind, session.readContext?.ontologyVersion);
     return {
@@ -149,7 +153,10 @@ export async function runLiveCli(command: string, question: string | undefined, 
   let index = 0;
   async function turn(text: string) {
     const start = performance.now();
-    const out = await runTurn(text, options, memory);
+    const onPhase = process.env.ONTOLOGY_BENCH_DIAGNOSTICS === "1"
+      ? (phase: string) => console.error(`[live] turn=${index + 1} phase=${phase}`) : undefined;
+    const out = await runTurn(text, { ...options, onPhase }, memory);
+    onPhase?.("write-answer");
     const elapsedMs = Math.round(performance.now() - start);
     const path = await mkdtemp(join(where, "answer-"));
     const { result, calls, entities, nextMemory, ...header } = out;
