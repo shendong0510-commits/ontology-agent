@@ -72,6 +72,13 @@
     "ChatContent": {
       "additionalProperties": false,
       "properties": {
+        "usedFunctions": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Usedfunctions",
+          "type": "array"
+        },
         "action": {
           "anyOf": [
             {

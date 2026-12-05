@@ -4,7 +4,8 @@ import { createInterface } from "node:readline/promises";
 import { stdin, stdout } from "node:process";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
-import { resolveDayPeriod } from "./day-period.ts";
+import { rankedFunctions } from "./turn/verified-questions.ts";
+import { resolveCalendar, resolveDayPeriod } from "./day-period.ts";
 import { answerContext } from "./answer-context.ts";
 import { ask } from "./agent.ts";
 import { configuredModel, selectModel } from "./model.ts";
@@ -25,6 +26,14 @@ export type { WorkingMemory } from "./turn/memory.ts";
 export { verifySubmission, webAnswerSchema } from "./turn/verify.ts";
 
 type Options = { onProgress?: (step: NonNullable<ReturnType<typeof progressStep>>) => void; model?: string; reasoningEffort?: ThinkingLevel; "as-of"?: string; "time-zone"?: string; "run-dir"?: string; web?: boolean; conversationText?: string };
+
+function citedFunctions(answer: Submission | undefined, calls: CallRecord[]) {
+  return [...new Set((answer?.sources ?? []).flatMap(source => {
+    const call = calls.find(c => c.id === source.call && !c.error);
+    if (call?.tool.startsWith("fn_")) return [String(call.implementation?.apiName ?? call.tool.slice(3))];
+    return call?.tool === "run_function" ? [String(call.implementation?.apiName ?? call.arguments.function)] : [];
+  }))];
+}
 
 export function runTurn(question: string, input: Options, memory?: WorkingMemory) {
   return withAgentTrace(() => runTurnOnce(question, input, memory));
@@ -52,15 +61,22 @@ async function runTurnOnce(question: string, input: Options, memory?: WorkingMem
     const turn = prepareTurn(session, question, memory);
     const period = resolveDayPeriod(turn.task, session.asOf, tz, session.guidance, session.catalog);
     const scopeFingerprint = session.readContext?.scopeFingerprint;
-    const resolution = createResolver(session, turn);
+    const scopeZone = session.guidance?.text.match(/日内时段[（(]([^()（）]+)[）)]/u)?.[1] ?? tz;
+    const calendar = resolveCalendar(turn.task, session.asOf, scopeZone);
+    const resolution = createResolver(session, turn, calendar);
     const planner = session.tools.some(tool => tool.name === "search_objects")
       ? createQueryTool(session, resolution.confirmRow, period) : undefined;
     const layout = catalogLayout(session.catalog);
     const anchors = await prefetch(session, question);
-    const instructions = buildInstructions({
+    const matches = rankedFunctions(turn.task, session.definitions);
+    const instructions = [
+      matches.length ? "匹配的已验证问法（优先使用能回答本轮问题的函数）："+ JSON.stringify(matches) : "",
+      calendar ? "已换算的业务日期："+JSON.stringify(calendar) : "",
+      buildInstructions({
       ...turn, catalog: session.catalog, guidance: session.guidance, layout, question: turn.task, anchors: anchors.hints, period,
       tz, asOf: session.asOf, web: input.web, conversationText: input.conversationText,
-    });
+      }),
+    ].filter(Boolean).join("\n");
     let presentation: ReturnType<typeof presentWeb> | undefined;
     const result = await ask({
       question,
@@ -82,7 +98,11 @@ async function runTurnOnce(question: string, input: Options, memory?: WorkingMem
         const mentions = [...resolution.mentions.values()];
         const draft = answer as unknown as WebSubmission;
         const context = answerContext(draft, session.calls, mentions, period, tz);
-        if (!input.web) return [context.message, renderReceipts(draft, session, tz)].filter(Boolean).join("\n\n");
+        if (!input.web) {
+          const functions = citedFunctions(draft, session.calls);
+          const label = functions.length ? "使用本体函数：" + functions.join("、") : "本轮未引用本体函数";
+          return [context.message, renderReceipts(draft, session, tz), label].filter(Boolean).join("\n\n");
+        }
         presentation = presentWeb(draft, session, tz, mentions, !!onProgress, context, onProgress && progress);
         return presentation.message;
       },
@@ -92,6 +112,7 @@ async function runTurnOnce(question: string, input: Options, memory?: WorkingMem
     return {
       result,
       outcome: stored.outcome,
+      usedFunctions: citedFunctions(result.answer as Submission | undefined, session.calls),
       nextMemory: stored.nextMemory,
       calls: session.calls,
       mentions: [...resolution.mentions.values()],

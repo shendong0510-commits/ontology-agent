@@ -348,6 +348,8 @@ export async function openOntology(allowedTools: readonly string[] | "discover",
       const properties = record(inputSchema.properties);
       const output = record(record(record(outputSchema?.properties)?.data)?.properties);
       const fullReceipt = dynamic && name.startsWith("fn_") && properties?.columns !== undefined && output?.nextCursor !== undefined;
+      const modelSchema = { ...inputSchema };
+      delete modelSchema["x-exampleQuestions"];
       const agentProperties = { ...properties };
       if (fullReceipt) delete agentProperties.columns;
       const grouped = record(record(properties?.parameters)?.properties)?.asOf !== undefined;
@@ -355,7 +357,7 @@ export async function openOntology(allowedTools: readonly string[] | "discover",
       return {
         name, label: title ?? name,
         description: description ?? title ?? name,
-        parameters: normalizeMcpInputSchema(fullReceipt ? { ...inputSchema, properties: agentProperties } : inputSchema),
+        parameters: normalizeMcpInputSchema(fullReceipt ? { ...modelSchema, properties: agentProperties } : modelSchema),
         prepareArguments(value) {
           const args = { ...record(value) };
           if (fullReceipt) delete args.columns;

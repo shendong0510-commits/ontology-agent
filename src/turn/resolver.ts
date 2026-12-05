@@ -1,3 +1,5 @@
+import { candidateKeys, candidateRule } from "./candidate-scope.ts";
+import type { CalendarRange } from "../day-period.ts";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { resolveMention, resolveType, type Resolution } from "../grounding.ts";
 import { earlierToolResults } from "../ontology.ts";
@@ -23,8 +25,10 @@ function readContains(value: unknown, type: string, term: string): boolean {
   return Object.values(row).some(item => readContains(item, type, term));
 }
 
-export function createResolver(session: Session, turn: TurnContext) {
+export function createResolver(session: Session, turn: TurnContext, calendar?: CalendarRange) {
   const { question, currentMemory, prior, chosen, typeDocs } = turn;
+  const rule = candidateRule(session.guidance);
+  let scopedKeys: (string | number)[] | undefined;
   const fromUser = (term: string) => inQuestion(question, term) || inQuestion(currentMemory?.pendingQuestion, term);
   const resolved = new Map<string, Entity>();
   const mentions = new Map<string, Resolution>();
@@ -54,7 +58,9 @@ export function createResolver(session: Session, turn: TurnContext) {
         await earlierToolResults();
         if (!fromRead()) throw new Error("定位词须来自当前问题、已走过的关系或本会话确认的对象。");
       }
-      const match = await resolveMention(session, doc, term, signal);
+      const scoped = userMention && rule?.type === type && !/[A-Za-z].*\d|\d.*[A-Za-z]/u.test(term);
+      if (scoped && !scopedKeys) scopedKeys = await candidateKeys(session, rule!, turn.task, calendar, signal);
+      const match = await resolveMention(session, doc, term, signal, scoped ? scopedKeys : undefined);
       await earlierToolResults(); // Apply choices in question order even if the second lookup is faster.
       const mention = JSON.stringify([type, term]);
       if (userMention) mentions.set(mention, match);

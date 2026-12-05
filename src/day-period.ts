@@ -66,3 +66,36 @@ export function resolveDayPeriod(question: string, asOf: string, zone: string, g
   return { term, start, end, date: new Date(midnight).toISOString().slice(0, 10), timeZone, gte, lt,
     ...(fields.length === 1 && { field: fields[0] }) };
 }
+
+export type CalendarRange = { term: string; startDate: string; endDate: string; gte: string; lt: string };
+
+export function resolveCalendar(question: string, asOf: string, zone: string, implicitDay = false): CalendarRange | undefined {
+  const instant = Date.parse(asOf);
+  if (!Number.isFinite(instant)) return;
+  let formatter: Intl.DateTimeFormat;
+  try {
+    formatter = new Intl.DateTimeFormat("en-GB", { timeZone: zone, year: "numeric", month: "2-digit",
+      day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+  } catch { return; }
+  const unit = 86_400_000;
+  const today = Math.floor(localTime(formatter, instant) / unit) * unit;
+  let start = today, end = today, term = "";
+  const explicit = [...new Set(question.match(/\b\d{4}-\d\d-\d\d\b/g) ?? [])];
+  const relative = [...new Set([...question.matchAll(/前天|昨天|今天|今早|明天|后天/gu)].map(m => dayOffsets[m[0]]))];
+  const week = question.match(/本周|这周|这个星期|本星期/u)?.[0];
+  if (explicit.length + relative.length + Number(!!week) > 1) return;
+  if (explicit.length) {
+    term = explicit[0]; start = end = Date.parse(term + "T00:00:00Z");
+    if (!Number.isFinite(start) || new Date(start).toISOString().slice(0,10) !== term) return;
+  } else if (week) {
+    term = week;
+    start -= ((new Date(today).getUTCDay() + 6) % 7) * unit;
+  } else if (relative.length) {
+    term = question.match(/前天|昨天|今天|今早|明天|后天/u)![0]; start = end = today + relative[0] * unit;
+  } else if (/上周|下周|星期|周[一二三四五六日天]|[年月日号]/u.test(question.replace(/单号|编号|型号|日期/gu, ""))) return;
+  else if (implicitDay || /上午|下午|一早|早上|中午/u.test(question)) term = "业务当日";
+  else return;
+  const gte = utcTime(formatter, start), lt = utcTime(formatter, end + unit);
+  if (!gte || !lt) return;
+  return { term, startDate: new Date(start).toISOString().slice(0, 10), endDate: new Date(end).toISOString().slice(0, 10), gte, lt };
+}

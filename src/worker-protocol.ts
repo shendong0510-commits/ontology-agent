@@ -20,6 +20,7 @@ export type TurnEvent = { type: "progress"; step: ProgressStep } | ({ type: "res
 export interface TurnResponse {
   reply: {
     action?: ChatAction;
+    usedFunctions?: string[];
     message: string;
     evidence: ReturnType<typeof presentWeb>["evidence"];
     steps?: ReturnType<typeof presentWeb>["steps"];

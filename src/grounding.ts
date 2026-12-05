@@ -64,9 +64,9 @@ function completePrefix(term: string, matched: string): boolean {
   return false;
 }
 
-export async function resolveMention(session: Session, doc: Fields, term: string, signal?: AbortSignal): Promise<Resolution> {
+export async function resolveMention(session: Session, doc: Fields, term: string, signal?: AbortSignal, primaryKeys?: (string | number)[]): Promise<Resolution> {
   const type = String(doc.apiName);
-  const { entry } = await session.lookup("find_objects", { objectType: type, text: term, limit: choiceLimit }, signal);
+  const { entry } = await session.lookup("find_objects", { objectType: type, text: term, limit: choiceLimit, ...(primaryKeys && { primaryKeys }) }, signal);
   const result = (status: Resolution["status"], candidates: Match[] = [], nameMatch = false): Resolution => ({
     type, term, status, candidates, call: entry.id, exactCall: entry.id,
     ...(entry.rows.length > 0 && { candidateCall: entry.id }), ...(nameMatch && { nameMatch }),
@@ -113,7 +113,7 @@ export function clarificationFor(pending: Iterable<Resolution>): Submission | un
 // Only a whole identity lookup establishes that an identifier is missing. An empty
 // search that also filters by supplier or a delivery window cannot establish that.
 function equalities(call: CallRecord, doc: Fields) {
-  if (call.tool === "find_objects" && !call.arguments.properties && call.exhaustive && !call.truncated && !call.rows.length)
+  if (call.tool === "find_objects" && !call.arguments.properties && !call.arguments.primaryKeys && call.exhaustive && !call.truncated && !call.rows.length)
     return [{ term: String(call.arguments.text), primary: true }];
   if (call.tool !== "search_objects") return [];
   const filter = obj(obj(call.arguments.query)?.filter);

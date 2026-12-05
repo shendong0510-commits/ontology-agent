@@ -29,6 +29,7 @@ export async function handleTurn({ question, asOf, timeZone, memory, conversatio
   return {
     reply: {
       outcome: turn.outcome,
+      usedFunctions: turn.usedFunctions,
       asOf: turn.asOf,
       timeZone: turn.zone,
       ...(turn.presentation ?? {
