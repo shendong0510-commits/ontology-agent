@@ -29,9 +29,13 @@ export async function runTurn(question: string, input: Options, memory?: Working
   let notify: ((call: CallRecord) => void) | undefined;
   const session = await openOntology("discover", { asOf: input["as-of"] }, call => notify?.(call));
   const onProgress = input.onProgress;
+  const progress: NonNullable<ReturnType<typeof progressStep>>[] = [];
   if (onProgress) notify = call => {
     const step = progressStep(session, call, true);
-    if (step) onProgress(step);
+    if (step) {
+      progress.push(step);
+      onProgress(step);
+    }
   };
   try {
     const modelSpec = configuredModel(input.model);
@@ -74,7 +78,7 @@ export async function runTurn(question: string, input: Options, memory?: Working
         const draft = answer as unknown as WebSubmission;
         const context = answerContext(draft, session.calls, mentions, period, tz);
         if (!input.web) return [context.message, renderReceipts(draft, session, tz)].filter(Boolean).join("\n\n");
-        presentation = presentWeb(draft, session, tz, mentions, !!input.onProgress, context);
+        presentation = presentWeb(draft, session, tz, mentions, !!onProgress, context, onProgress && progress);
         return presentation.message;
       },
     });
@@ -93,7 +97,7 @@ export async function runTurn(question: string, input: Options, memory?: Working
       candidates: stored.candidates,
       pendingQuestion: stored.pendingQuestion,
       presentation,
-      progress: onProgress && !presentation ? session.calls.flatMap(call => progressStep(session, call, true) ?? []) : undefined,
+      progress: onProgress && !presentation ? progress : undefined,
       asOf: session.asOf,
       lastQueryAt: stored.lastQueryAt,
       profile: session.profile,

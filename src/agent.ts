@@ -1,7 +1,7 @@
 import { Agent, type AgentTool, type StreamFn, type ThinkingLevel } from "@earendil-works/pi-agent-core";
 import { getCurrentSystemPrompt, getCurrentTools, type Api, type Model, type Usage } from "@earendil-works/pi-ai";
 import { validateEvidence } from "./evidence.ts";
-import type { CallRecord } from "./ontology.ts";
+import { orderedOntologyTools, type CallRecord } from "./ontology.ts";
 
 const maxTurns = 12;
 const maxToolCalls = 24;
@@ -47,6 +47,7 @@ ${options.includesSessionTime ? "" : `当前数据时刻：${asOf}\n\n`}${option
   let answer: Answer | undefined;
   let attempts = 0;
   let toolCount = 0;
+  const overLimit = new Set<string>();
   let started = 0;
   let inputChars = 0;
   let systemChars = 0;
@@ -61,6 +62,7 @@ ${options.includesSessionTime ? "" : `当前数据时刻：${asOf}\n\n`}${option
 
   const submitTool: AgentTool = {
     name: submit,
+    executionMode: "sequential",
     label: "交卷",
     description: "提交结构化答卷及证据。",
     parameters: options.answerSchema,
@@ -76,8 +78,8 @@ ${options.includesSessionTime ? "" : `当前数据时刻：${asOf}\n\n`}${option
   };
 
   const agent = new Agent({
-    initialState: { model: options.model, systemPrompt, tools: [...options.tools, submitTool], ...(options.thinkingLevel && { thinkingLevel: options.thinkingLevel }) },
-    toolExecution: "sequential",
+    initialState: { model: options.model, systemPrompt, tools: [...orderedOntologyTools(options.tools), submitTool], ...(options.thinkingLevel && { thinkingLevel: options.thinkingLevel }) },
+    toolExecution: "parallel",
     streamFn(model, context, streamOptions) {
       systemChars = chars(getCurrentSystemPrompt(context.messages));
       toolDefinitionChars = chars(JSON.stringify(getCurrentTools(context.messages)));
@@ -92,7 +94,7 @@ ${options.includesSessionTime ? "" : `当前数据时刻：${asOf}\n\n`}${option
       const stop = options.stopRequested?.();
       if (stop) return { block: true, reason: stop };
       if (answer) return { block: true, reason: "已收到通过核对的答卷。" };
-      if (toolCount >= maxToolCalls) return { block: true, reason: "已到工具调用上限。" };
+      if (overLimit.has(toolCall.id)) return { block: true, reason: "已到工具调用上限。" };
       const repeatedSubmit = toolCall.name === submit && tools.some(call => call.tool === submit);
       if (repeatedSubmit) return { block: true, reason: "请先看本轮交卷结果，再修正。" };
     },
@@ -117,12 +119,15 @@ ${options.includesSessionTime ? "" : `当前数据时刻：${asOf}\n\n`}${option
     if (event.type === "turn_start") {
       started = performance.now();
       tools = [];
+      overLimit.clear();
+    } else if (event.type === "tool_execution_start") {
+      if (++toolCount > maxToolCalls) overLimit.add(event.toolCallId);
     } else if (event.type === "turn_end" && event.message.role === "assistant") {
       responseModel = event.message.responseModel ?? event.message.model;
       steps.push(snapshotTurn(steps.length + 1, event.message.usage));
     }
     if (event.type !== "tool_execution_end") return;
-    if (++toolCount <= maxToolCalls && event.toolName === submit && !tools.some(call => call.tool === submit)) {
+    if (!overLimit.has(event.toolCallId) && event.toolName === submit && !tools.some(call => call.tool === submit)) {
       attempts++;
     }
     const call = event.result.details?.call;

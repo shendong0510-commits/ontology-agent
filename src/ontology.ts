@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { groupDigest } from "./aggregate-receipts.ts";
 import { rolesOf, voucherFields } from "./roles.ts";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
@@ -42,6 +43,34 @@ type LookupName = "describe_ontology" | "search_objects" | "find_objects";
 export const lateRecordFailure = "平台返回了业务时点之后同步的记录";
 const timedReads = new Set(["search_objects", "find_objects", "aggregate_objects", "get_object", "traverse_link"]);
 const authCodes = new Set(["TOKEN_INVALID", "OPERATION_FORBIDDEN", "MCP_ROLE_FORBIDDEN", "MCP_ORIGIN_INVALID"]);
+
+// A composite tool may need metadata before issuing its evidence read. Wait for
+// the preceding tool to dispatch that read, never for its response to arrive.
+const receiptSlot = new AsyncLocalStorage<{ previous: Promise<void>; release: () => void; earlierResults: Promise<void> }>();
+export function earlierToolResults() { return receiptSlot.getStore()?.earlierResults; }
+
+export function orderedOntologyTools(tools: AgentTool[]): AgentTool[] {
+  let tail = Promise.resolve();
+  let results = Promise.resolve();
+  return tools.map(tool => ({
+    ...tool,
+    execute(...args) {
+      const previous = tail;
+      const earlierResults = results;
+      const dispatched = Promise.withResolvers<void>();
+      const finished = Promise.withResolvers<void>();
+      tail = previous.then(() => dispatched.promise);
+      results = earlierResults.then(() => finished.promise);
+      return receiptSlot.run({ previous, release: dispatched.resolve, earlierResults }, async () => {
+        try { return await tool.execute(...args); }
+        finally {
+          dispatched.resolve(); // Local validation can finish without an MCP read.
+          finished.resolve();
+        }
+      });
+    },
+  }));
+}
 
 const record = (value: unknown): Fields | undefined =>
   value !== null && typeof value === "object" && !Array.isArray(value) ? value as Fields : undefined;
@@ -212,9 +241,15 @@ export async function openOntology(allowedTools: readonly string[] | "discover",
     };
   };
 
-  type Attempt = { id: string; count: number; response?: Awaited<ReturnType<typeof request>> };
+  type Read = Awaited<ReturnType<typeof request>>;
+  type Attempt = { id: string; count: number; pending: Promise<Read>; response?: Read };
   const attempts = new Map<string, Attempt>();
-  const call = async (name: string, args: Fields, signal?: AbortSignal, reuse = false) => {
+  const call = async (name: string, args: Fields, signal?: AbortSignal, reuse = false, purpose?: "preparation") => {
+    const slot = !purpose && receiptSlot.getStore();
+    if (slot) {
+      await slot.previous;
+      slot.release(); // The ledger entry is allocated synchronously below before the next tool resumes.
+    }
     if (infrastructureFailure) throw new Error(infrastructureFailure);
     signal?.throwIfAborted();
     if (asOf && timedReads.has(name)) args = { ...args, knownAt: asOf };
@@ -230,17 +265,20 @@ export async function openOntology(allowedTools: readonly string[] | "discover",
     const previous = attempts.get(key);
     if (previous) {
       const { id, response, count } = previous;
-      if (!response) throw new Error(`调用 ${id} 尚未返回。`);
+      if (!response) {
+        if (reuse) return previous.pending;
+        throw new Error(`调用 ${id} 尚未返回。`);
+      }
       if (!response.error && reuse) return response;
       if (!response.error) throw new Error(`重复调用已拦截，请查看 ${id} 的结果。`);
       if (!response.retryable) throw new Error(`调用 ${id} 失败，原参数不可重试。请按报错修正：${response.error}`);
       if (count >= 2) throw new Error("同一工具和参数已尝试两次。");
     }
     const entry: CallRecord = { id: `c${calls.length + 1}`, tool: name, arguments: args, rows: [] };
-    const attempt: Attempt = { id: entry.id, count: (previous?.count ?? 0) + 1 };
-    attempts.set(key, attempt);
     calls.push(entry);
-    attempt.response = await request(entry, signal);
+    const attempt: Attempt = { id: entry.id, count: (previous?.count ?? 0) + 1, pending: request(entry, signal) };
+    attempts.set(key, attempt);
+    attempt.response = await attempt.pending;
     return attempt.response;
   };
 
@@ -327,9 +365,9 @@ export async function openOntology(allowedTools: readonly string[] | "discover",
         async execute(_id, input, signal) { return (await call(name, input as Fields, signal)).result; },
       };
     });
-    async function lookup(name: LookupName, args: Fields, signal?: AbortSignal) {
+    async function lookup(name: LookupName, args: Fields, signal?: AbortSignal, purpose?: "preparation") {
       readable(name);
-      const result = await call(name, args, signal, true);
+      const result = await call(name, args, signal, true, purpose);
       if (result.error) throw new Error(result.error);
       const keys = ["profileId", "ontologyVersion", ...(name === "describe_ontology" ? [] : ["scopeFingerprint"])];
       if (readContext && keys.some(key => readContext[key] !== result.readContext?.[key])) {

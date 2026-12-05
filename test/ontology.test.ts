@@ -2,14 +2,16 @@ import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import { McpTimeoutError } from "@earendil-works/pi-mcp";
 import { verifySubmission } from "../src/turn/verify.ts";
-import { openOntology } from "../src/ontology.ts";
+import { openOntology, orderedOntologyTools } from "../src/ontology.ts";
+import { validateEvidence } from "../src/evidence.ts";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import { handleTurn, writeTurn } from "../src/web-turn.ts";
 import type { TurnEvent } from "../src/worker-protocol.ts";
 
-async function mockOntology(t: TestContext, discovery = false, scopedCatalog = false, actionPreview = false) {
+async function mockOntology(t: TestContext, discovery = false, scopedCatalog = false, actionPreview = false,
+  beforeReply?: (args: Record<string, unknown>) => Promise<void>) {
   const token = "consumer-fixture-credential";
   const time = "2030-07-01T11:00:00.000Z";
   const dataTime = { objectType: "Snapshot", property: "observedAt" };
@@ -61,6 +63,7 @@ async function mockOntology(t: TestContext, discovery = false, scopedCatalog = f
     if (method === "tools/list") return respond({ tools });
     assert.equal(method, "tools/call");
     inputs.push(params);
+    if (beforeReply) await beforeReply(params.arguments);
     if (params.arguments.offline) throw new TypeError("fetch failed");
     if (params.arguments.timeout) throw new McpTimeoutError(500);
     if (params.arguments.auth) return respond({
@@ -116,6 +119,40 @@ async function mockOntology(t: TestContext, discovery = false, scopedCatalog = f
   });
   return { ontology, inputs, summaries, fatalErrors, rawObject, time, token, dataTime };
 }
+
+test("parallel reads keep model-order references when planning and responses finish out of order", async t => {
+  const release = Promise.withResolvers<void>();
+  const { ontology, summaries } = await mockOntology(t, true, true, false, async args => {
+    if (args.slow) await release.promise;
+  });
+  try {
+    const get = ontology.tools.find(tool => tool.name === "get_object")!;
+    const calculate = ontology.tools.find(tool => tool.name === "fn_Calculate")!;
+    const [slow, broken, fast] = orderedOntologyTools([{
+      ...get,
+      async execute(...args) {
+        await new Promise<void>(done => setImmediate(done)); // Planning before the first read.
+        return get.execute(...args);
+      },
+    }, get, calculate]);
+    const first = slow.execute("first", { slow: true });
+    const [failed, last] = await Promise.all([broken.execute("broken", { fail: true }), fast.execute("last", {})]);
+    release.resolve();
+    await first;
+    assert.deepEqual(ontology.calls.slice(1).map(c => [c.id, c.tool, c.error]), [
+      ["c2", "get_object", undefined], ["c3", "get_object", "TEST_ERROR"], ["c4", "fn_Calculate", undefined],
+    ]);
+    assert.deepEqual([failed.details, last.details], [{ call: "c3" }, { call: "c4" }]);
+    assert.equal(JSON.parse(summaries.at(-1)!).call, "c2");
+    const claim = (call: string) => ({ entry: { quantity: "7", evidence: { call, row: 0 } } });
+    assert.deepEqual(validateEvidence(claim("c4"), ontology.calls), []);
+    assert.ok(validateEvidence(claim("c2"), ontology.calls).length);
+    const args = { objectType: "Sample", query: { pageSize: 3 } };
+    const [a, b] = await Promise.all([ontology.lookup("search_objects", args), ontology.lookup("search_objects", args)]);
+    assert.equal(a.entry, b.entry);
+    assert.equal(ontology.calls.length, 5);
+  } finally { release.resolve(); await ontology.close(); }
+});
 
 test("a scoped catalog starts a conversation without sampling a business object", async t => {
   const { ontology, inputs } = await mockOntology(t, true, true);

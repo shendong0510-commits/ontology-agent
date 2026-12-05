@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { checkRequestedIds, clarificationFor, resolveMention, resolveType, vocabularyMatches } from "../src/grounding.ts";
-import type { CallRecord } from "../src/ontology.ts";
+import { orderedOntologyTools, type CallRecord } from "../src/ontology.ts";
 import { checkSources, type Submission } from "../src/receipts.ts";
 import { presentWeb } from "../src/web-receipts.ts";
 import { answerContext } from "../src/answer-context.ts";
@@ -155,6 +155,27 @@ test("only the question or its pending clarification can make a lookup block a v
       assert.match(verifier.verify(choice, calls).join(""), /来自查询结果/);
     }
   }
+});
+
+test("a later exact identification settles an earlier ambiguity even when its reply arrives first", async () => {
+  const bothStarted = Promise.withResolvers<void>();
+  const question = "查维修区泵，具体是维修南区泵。";
+  const live = { calls: [], catalog: [asset], definitions: [], profile: "test", asOf,
+    async lookup(_tool: string, args: { text: string }) {
+      const first = args.text === "维修区泵";
+      if (first) await bothStarted.promise;
+      else setImmediate(bothStarted.resolve);
+      const rows = first ? [hit("S", "维修南区泵", "fuzzy"), hit("N", "维修北区泵", "fuzzy")]
+        : [hit("S", "维修南区泵", "exact")];
+      return { entry: { id: first ? "c1" : "c2", rows, exhaustive: true } };
+    },
+  } as unknown as Parameters<typeof createResolver>[0];
+  const resolution = createResolver(live, prepareTurn(live, question));
+  const [lookup] = orderedOntologyTools([resolution.resolver]);
+  await Promise.all(["维修区泵", "维修南区泵"].map(term => lookup.execute(term, { type: "Asset", term })));
+  assert.deepEqual([...resolution.mentions.values()].map(m => m.call), ["c1", "c2"]);
+  assert.equal(resolution.hasPending("Asset"), false);
+  assert.ok(resolution.resolved.has("Asset/S"));
 });
 
 test("exact identifiers resolve and a complete empty search is missing", async () => {

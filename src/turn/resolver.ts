@@ -1,5 +1,6 @@
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { resolveMention, resolveType, type Resolution } from "../grounding.ts";
+import { earlierToolResults } from "../ontology.ts";
 import type { Entity } from "../receipts.ts";
 import { rec, type Fields, type Session } from "./guards.ts";
 import type { TurnContext } from "./memory.ts";
@@ -45,14 +46,16 @@ export function createResolver(session: Session, turn: TurnContext) {
       if (!doc) throw new Error("请先在本体目录找到可见的对象类型。");
       const type = String(doc.apiName);
       const userMention = fromUser(term);
+      const fromRead = () => session.calls.some(c => !c.error && !c.setup &&
+        (c.tool.startsWith("fn_") || ["search_objects", "get_object", "traverse_link"].includes(c.tool)) &&
+        c.rows.some(row => readContains(row, type, term)));
       if (!userMention && !inQuestion(currentMemory?.lastQuestion, term) &&
-          !prior.some(e => e.type === type && (e.key === term || e.title === term)) &&
-          !session.calls.some(c => !c.error && !c.setup &&
-            (c.tool.startsWith("fn_") || ["search_objects", "get_object", "traverse_link"].includes(c.tool)) &&
-            c.rows.some(row => readContains(row, type, term)))) {
-        throw new Error("定位词须来自当前问题、已走过的关系或本会话确认的对象。");
+          !prior.some(e => e.type === type && (e.key === term || e.title === term)) && !fromRead()) {
+        await earlierToolResults();
+        if (!fromRead()) throw new Error("定位词须来自当前问题、已走过的关系或本会话确认的对象。");
       }
       const match = await resolveMention(session, doc, term, signal);
+      await earlierToolResults(); // Apply choices in question order even if the second lookup is faster.
       const mention = JSON.stringify([type, term]);
       if (userMention) mentions.set(mention, match);
       const requiresChoice = userMention && (match.status === "similar" || match.status === "narrow" || match.candidates.length > 1);

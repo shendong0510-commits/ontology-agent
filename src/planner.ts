@@ -1,6 +1,6 @@
 import type { DayPeriod } from "./day-period.ts";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
-import type { openOntology } from "./ontology.ts";
+import { earlierToolResults, type openOntology } from "./ontology.ts";
 
 type Fields = Record<string, unknown>;
 type Session = Awaited<ReturnType<typeof openOntology>>;
@@ -116,7 +116,7 @@ async function fitFilter(session: Session, types: Map<string, Fields>, edges: Ma
     const target = edges.get(type)?.find(e => e.side === related.side)?.to;
     const pk = target && types.get(target)?.primaryKey;
     if (!target || typeof pk !== "string") throw new Error("中间关系的目标或主键不在目录中。");
-    const page = await session.lookup("search_objects", { objectType: target, query: { filter: related.filter, select: [pk], pageSize: 200 } }, signal);
+    const page = await session.lookup("search_objects", { objectType: target, query: { filter: related.filter, select: [pk], pageSize: 200 } }, signal, "preparation");
     if (page.nextCursor || page.total > 200) throw new Error("中间对象超过 200 个，请缩小条件或分别查询。");
     result.push({ related: { ...related, filter: { property: pk, op: "in", value: page.entry.rows.map(row => row.primaryKey) } } });
   }
@@ -144,7 +144,7 @@ export function createQueryTool(session: Session, onUnique: (type: string, row: 
         const links: Fields[] = [];
         let cursor: string | undefined;
         do {
-          const page = await session.lookup("describe_ontology", { kind: "linkType", pageSize: 100, ...(cursor && { cursor }) }, signal);
+          const page = await session.lookup("describe_ontology", { kind: "linkType", pageSize: 100, ...(cursor && { cursor }) }, signal, "preparation");
           links.push(...page.entry.rows);
           cursor = page.nextCursor;
         } while (cursor);
@@ -166,7 +166,10 @@ export function createQueryTool(session: Session, onUnique: (type: string, row: 
       const filter = planned && await fitFilter(session, types, index, args.type, planned, signal);
       const query = { ...(filter && { filter }), ...(args.select && { select: args.select }), ...(args.cursor && { cursor: args.cursor }), pageSize: 50 };
       const found = await session.lookup("search_objects", { objectType: args.type, query }, signal);
-      if (found.total === 1 && found.entry.rows.length === 1) onUnique(args.type, found.entry.rows[0]);
+      if (found.total === 1 && found.entry.rows.length === 1) {
+        await earlierToolResults();
+        onUnique(args.type, found.entry.rows[0]);
+      }
       return found.result;
     },
   };

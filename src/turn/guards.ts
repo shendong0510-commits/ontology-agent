@@ -1,5 +1,5 @@
 import type { AgentTool } from "@earendil-works/pi-agent-core";
-import type { openOntology } from "../ontology.ts";
+import { earlierToolResults, type openOntology } from "../ontology.ts";
 import { functionResultLabels, type Entity } from "../receipts.ts";
 
 export type Fields = Record<string, unknown>;
@@ -46,7 +46,9 @@ export function guardTools(session: Session, web: boolean | undefined, resolved:
           const value = values[k];
           if (value == null) continue;
           const keys = Array.isArray(value) ? value : [value];
-          if (keys.some((key) => !resolved.has(type + "/" + String(key))))
+          const missing = () => keys.some((key) => !resolved.has(type + "/" + String(key)));
+          if (missing()) await earlierToolResults();
+          if (missing())
             throw new Error(`请先用 resolve_object 核对 ${type} 的主键和唯一性。`);
         }
         const result = await tool.execute(id, args, signal, onUpdate);

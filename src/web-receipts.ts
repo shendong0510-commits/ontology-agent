@@ -89,8 +89,8 @@ export function progressStep(s: Session, call: CallRecord, includeDiscovery: boo
     summary: call.error ? "本次查询未完成" : `查到 ${call.total ?? call.rows.length} 条记录`, failed: !!call.error };
 }
 
-export function presentWeb(answer: WebSubmission, s: Session, tz: string, mentions: Resolution[] = [], includeDiscovery = false, context?: ReturnType<typeof answerContext>): WebPresentation {
-  const steps = s.calls.flatMap(call => progressStep(s, call, includeDiscovery) ?? []);
+export function presentWeb(answer: WebSubmission, s: Session, tz: string, mentions: Resolution[] = [], includeDiscovery = false,
+  context?: ReturnType<typeof answerContext>, steps = s.calls.flatMap(call => progressStep(s, call, includeDiscovery) ?? [])): WebPresentation {
   if (answer.mode === "conversation") return { message: conversationMessage(answer, s), evidence: [], steps: includeDiscovery ? steps : [] };
   const action = answer.action && actionFromReceipt(answer.action, s.calls);
   const cited = answer.sources.map(source => s.calls.find(c => c.id === source.call)!);

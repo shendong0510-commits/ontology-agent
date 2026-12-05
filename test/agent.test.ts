@@ -196,34 +196,43 @@ test("a text-only reply receives a reminder and can submit on the next turn", as
   assert.deepEqual(result.answer?.entry, { count: 4, evidence: { call: "c1", row: 0 } });
 });
 
-test("tools in one turn run sequentially in call order", async () => {
+test("independent reads overlap, isolate failures and return results to the model in call order", async () => {
   const log: string[] = [];
-  const tools: AgentTool[] = ["first", "second"].map(name => ({
+  const later = Promise.withResolvers<void>();
+  const tools: AgentTool[] = ["first", "broken", "last"].map(name => ({
     name, label: name, description: name,
     parameters: { type: "object", properties: {} },
     async execute() {
       log.push(`start ${name}`);
-      await new Promise<void>(resolve => setImmediate(resolve));
+      if (name === "first") await later.promise;
+      if (name === "broken") throw new Error("read failed");
+      if (name === "last") setImmediate(later.resolve);
       log.push(`finish ${name}`);
       return { content: [{ type: "text", text: name }], details: {} };
     },
   }));
   const result = await run([
     fauxAssistantMessage(tools.map(tool => fauxToolCall(tool.name, {})), { stopReason: "toolUse" }),
-    submit(4),
+    context => {
+      const results = context.messages.filter(message => message.role === "toolResult");
+      assert.deepEqual(results.map(message => [message.toolName, message.isError]), [
+        ["first", false], ["broken", true], ["last", false],
+      ]);
+      return submit(4);
+    },
   ], tools);
-  assert.deepEqual(log, ["start first", "finish first", "start second", "finish second"]);
-  assert.deepEqual(result.steps[0].tools.map(tool => tool.tool), ["first", "second"]);
+  assert.deepEqual(log, ["start first", "start broken", "start last", "finish last", "finish first"]);
+  assert.equal(result.steps[0].tools.at(-1)?.tool, "first");
   assert.deepEqual(result.answer?.entry, { count: 4, evidence: { call: "c1", row: 0 } });
 });
 
 test("one model response cannot execute more than twenty-four tool calls", async () => {
-  let executions = 0;
+  const executed: number[] = [];
   const lookup: AgentTool = {
     name: "lookup", label: "查", description: "查询",
     parameters: { type: "object", properties: { n: { type: "integer" } } },
-    async execute() {
-      executions++;
+    async execute(_id, args) {
+      executed.push((args as { n: number }).n);
       return { content: [{ type: "text", text: "查到" }], details: {} };
     },
   };
@@ -231,7 +240,7 @@ test("one model response cannot execute more than twenty-four tool calls", async
     Array.from({ length: 25 }, (_, n) => fauxToolCall("lookup", { n })), { stopReason: "toolUse" },
   );
   const result = await run([reply], [lookup]);
-  assert.equal(executions, 24);
+  assert.deepEqual(executed, Array.from({ length: 24 }, (_, n) => n));
   assert.equal(result.steps.length, 1);
-  assert.equal(result.steps[0].tools.at(-1)?.isError, true);
+  assert.equal(result.steps[0].tools.filter(tool => tool.isError).length, 1);
 });
