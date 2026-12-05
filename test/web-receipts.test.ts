@@ -18,7 +18,7 @@ function makeSession(calls: CallRecord[]) {
     definitions: [{ name: "fn_Timing", title: "偏差核实", outputSchema: { properties: { data: { properties: { rows: {
       items: { properties: { stage: { title: "晚点环节" }, difference: { title: "签到相对预约的分钟差" },
         quantity: { title: "已清点数量，含待检件" }, status: { title: "清点状态" },
-        committedQuantity: { title: "本份承诺补送量" }, commitmentUnit: { title: "补送计量单位" },
+        valueA: { title: "校准数量" }, scaleA: { title: "校准单位" }, scaleB: { title: "计量单位" },
         onTime: { title: "是否准时" }, description: { title: "上报原文" }, reportedBy: { title: "上报人" } } },
     } } } } } }],
   } as unknown as Session;
@@ -66,11 +66,11 @@ test("the web conclusion leads a context row and every highlighted value belongs
     assert.ok(checkHighlights({ ...answer, highlights: [h] }, s.calls).length);
 });
 test("a confirmed state leads the quantity without making its qualifier look like a count", () => {
-  const s = makeSession([call("c2", "fn_Timing", [{ status: "已清点", quantity: "12.000", unit: "件" }])]);
+  const s = makeSession([call("c2", "fn_Timing", [{ status: "已清点", quantity: "12.000", scaleB: "件" }])]);
   const answer: WebSubmission = { mode: "records", sources: [{ call: "c2" }],
-    highlights: [{ call: "c2", row: 0, fields: ["status", "quantity", "unit"] }] };
+    highlights: [{ call: "c2", row: 0, fields: ["status", "quantity", "scaleB"] }] };
   const view = presentWeb(answer, s, "UTC");
-  assert.match(view.message, /^已清点，已清点数量 12 件（含待检件） \[c2\/0\]/u);
+  assert.match(view.message, /^已清点，已清点 12 件（含待检件） \[c2\/0\]/u);
   assert.deepEqual(view.evidence[0].fields.find(f => f.label === "已清点数量，含待检件"), { label: "已清点数量，含待检件", value: "12" });
 });
 
@@ -84,21 +84,36 @@ test("function vouchers keep each source's own timestamps even without other obj
 });
 
 test("highlights and fallback prose use business units, Chinese booleans and the source's time precision", () => {
-  const fields = { committedQuantity: "4.00", commitmentUnit: "件", unit: "箱", onTime: false,
+  const fields = { valueA: "4.00", scaleA: "片", scaleB: "盒", onTime: false,
     description: "已调整接车顺序。", reportedBy: "何峰", checked: true,
     firstAt: "2026-12-02T03:26:00Z", secondAt: "2026-12-02T03:26:07Z" };
   const s = makeSession([call("c3", "fn_Timing", [fields])]);
   const render = (keys: string[], highlight: boolean) => presentWeb({ mode: "records", sources: [{ call: "c3", fields: keys }],
     ...(highlight && { highlights: [{ call: "c3", row: 0, fields: keys }] }) }, s, "Asia/Shanghai");
   for (const highlight of [true, false]) {
-    const qty = render(["committedQuantity", "commitmentUnit", "onTime", "checked"], highlight);
-    assert.match(qty.message, /^承诺补送 4 件，是否准时：否，checked：是 \[c3\/0\]。$/);
-    assert.match(render(["committedQuantity"], highlight).message, /承诺补送 4 件/);
+    const qty = render(["valueA", "scaleA", "onTime", "checked"], highlight);
+    assert.match(qty.message, /^校准 4 片，是否准时：否，checked：是 \[c3\/0\]。$/);
+    assert.match(render(["valueA"], highlight).message, /校准 4 片/);
     const note = render(["description", "reportedBy", "firstAt", "secondAt"], highlight);
     assert.match(note.message, /接车顺序。上报人是何峰/);
     assert.match(note.message, /11:26，secondAt .*11:26:07 \[c3\/0\]/);
     assert.equal(note.evidence[0].fields[0].value, fields.description);
   }
+});
+
+test("units stay on their own row and ambiguous units remain independent evidence", () => {
+  const s = makeSession([call("c3", "fn_Timing", [
+    { valueA: 4, scaleA: null, scaleB: "盒" }, { valueA: 9, scaleA: "片", scaleB: "盒" },
+  ]), call("c4", "fn_Other", [{ batchQty: "7.00", leftUnit: "克", rightUnit: "米" }]),
+    call("c5", "fn_Other", [{ massQty: 2, angleUnit: "弧度" }])]);
+  const view = presentWeb({ mode: "records", sources: [
+    { call: "c3", rows: [0], fields: ["valueA"] }, { call: "c4", fields: ["batchQty", "leftUnit"] },
+    { call: "c5", fields: ["massQty", "angleUnit"] },
+  ] }, s, "UTC");
+  assert.doesNotMatch(view.message, /4 (片|盒)|7 (克|米)|2 弧度/);
+  assert.deepEqual(view.evidence[0].fields, [{ label: "校准数量", value: "4" }]);
+  assert.deepEqual(view.evidence[1].fields, [{ label: "batchQty", value: "7" }, { label: "leftUnit", value: "克" }]);
+  assert.match(view.message, /leftUnit是克/);
 });
 
 test("an empty scoped query has a real call reference; candidates keep the submitted order", () => {

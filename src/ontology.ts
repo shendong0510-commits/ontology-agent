@@ -2,7 +2,7 @@ import { normalizeEndOfDay, normalizeToolTimes } from "./tool-time.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { traceFetch, traceScope, withCallId } from "./tracing.ts";
 import { groupDigest } from "./aggregate-receipts.ts";
-import { quantityUnit } from "./field-display.ts";
+import { quantityUnits } from "./field-display.ts";
 import { isRowSources, rolesOf, voucherFields, type SourceRecord } from "./roles.ts";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import {
@@ -264,8 +264,9 @@ export async function openOntology(allowedTools: readonly string[] | "discover",
     const provenance = voucherFields(roles.get(String(args.objectType)));
     if (Array.isArray(query?.select) && query.select.length) {
       const properties = catalog.find(t => t.apiName === args.objectType)?.properties;
-      const available = new Set(Array.isArray(properties) ? properties.map(p => p.apiName) : []);
-      const units = query.select.flatMap(k => typeof k === "string" ? quantityUnit(k, name => available.has(name)) ?? [] : []);
+      const labels = new Map<string, string>(Array.isArray(properties) ? properties.map(p => [p.apiName, p.displayName ?? p.apiName]) : []);
+      const pairs = quantityUnits(labels);
+      const units = query.select.flatMap(k => pairs.get(k) ?? []);
       const select = [...new Set([...query.select, ...provenance, ...units])];
       if (select.length <= 200) args = { ...args, query: { ...query, select } };
     }

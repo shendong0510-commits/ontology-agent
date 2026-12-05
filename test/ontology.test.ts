@@ -83,6 +83,8 @@ async function mockOntology(t: TestContext, discovery = false, scopedCatalog = f
         ...(scopedCatalog && { properties: [
           { apiName: "code" }, { apiName: "origin", semanticRole: "sourceSystem" },
           { apiName: "voucher", semanticRole: "sourceRecordId" }, { apiName: "loggedAt", semanticRole: "knowledgeTime" },
+          { apiName: "n", displayName: "校准数量" }, { apiName: "scale", displayName: "校准单位" },
+          { apiName: "u", displayName: "计量单位" },
         ] }),
       }], total: 1 },
     };
@@ -187,6 +189,10 @@ test("a projected object lookup carries only the original-record fields publishe
     await ontology.lookup("search_objects", { objectType: "Sample", query: { select: ["code", "origin"] } });
     assert.deepEqual(inputs.at(-1), { name: "search_objects", arguments: {
       objectType: "Sample", knownAt: ontology.asOf, query: { select: ["code", "origin", "voucher", "loggedAt"] },
+    } });
+    await ontology.lookup("search_objects", { objectType: "Sample", query: { select: ["n"] } });
+    assert.deepEqual(inputs.at(-1), { name: "search_objects", arguments: {
+      objectType: "Sample", knownAt: ontology.asOf, query: { select: ["n", "origin", "voucher", "loggedAt", "scale"] },
     } });
     await ontology.lookup("search_objects", { objectType: "Other", query: { select: ["code"] } });
     assert.deepEqual(inputs.at(-1), { name: "search_objects", arguments: { objectType: "Other", knownAt: ontology.asOf, query: { select: ["code"] } } });

@@ -1,7 +1,7 @@
 import type { answerContext } from "./answer-context.ts";
 import { actionFromReceipt, actionNotice, type ChatAction } from "./action-preview.ts";
 import { groupReceipt } from "./aggregate-receipts.ts";
-import { quantityUnit } from "./field-display.ts";
+import { quantityUnits } from "./field-display.ts";
 import { provenance, rolesOf, type PropertyRoles, type SourceRecord } from "./roles.ts";
 import type { CallRecord, openOntology } from "./ontology.ts";
 import { clarificationCandidates, conversationMessage, distinctCount, receiptLabels, shown, type Submission } from "./receipts.ts";
@@ -9,6 +9,7 @@ import type { Resolution } from "./grounding.ts";
 
 type Session = Awaited<ReturnType<typeof openOntology>>;
 type Fields = Record<string, unknown>;
+type RowFacts = { text: Map<string, string>; units: Map<string, string> };
 type Highlight = { call: string; row: number; fields: string[] };
 export type WebSubmission = Submission & { highlights?: Highlight[] };
 type Evidence = { ref: string; title: string; record: string; sources: SourceRecord[]; tool: string; requestId?: string;
@@ -59,41 +60,37 @@ function objectLink(profile: string, row: Fields) {
   return { type, primaryKey, href: `/p/${encodeURIComponent(profile)}/objects?${params}` };
 }
 
-function display(key: string, v: unknown, tz: string) {
-  if (/quantity|amount/i.test(key) && typeof v === "string" && /^-?\d+\.\d+$/.test(v))
+function display(v: unknown, tz: string, measure: boolean) {
+  if (measure && typeof v === "string" && /^-?\d+\.\d+$/.test(v))
     return v.replace(/0+$/, "").replace(/\.$/, "");
   return shown(v, tz);
 }
 
 function fact(key: string, label: string, value: string, unit: string, raw: unknown) {
+  if (raw == null) return label + "未记录";
   if (typeof raw === "boolean") return `${label}：${value}`;
-  if (key === "committedQuantity" && /承诺补送量/u.test(label))
-    return raw == null ? "补送数量未记录" : ["承诺补送", value, unit].filter(Boolean).join(" ");
-  if (label === "本份补送承诺") return raw == null ? "没有补送承诺记录" : "补送承诺单 " + value;
-  if (label === "本份承诺到厂时间") label = "承诺到厂时间";
-  if (label === "本份承诺的发运情况" && typeof raw === "string") return "补送" + value;
-  if (label === "可见补送承诺份数" && typeof raw === "number") return `有 ${value} 份补送承诺`;
   if (key === "status" && typeof raw === "string" && /^(已|未|待|正在)/u.test(raw)) return value;
+  if (typeof raw === "string" && /(?:情况|状态)$/u.test(label)) return `${label}：${value}`;
   const delta = label.match(/^(.+)相对(.+)的分钟差$/u);
   if (delta && typeof raw === "number" && Number.isFinite(raw)) {
     if (raw === 0) return `${delta[1]}与${delta[2]}一致`;
     return `${delta[1]}比${delta[2]}${raw > 0 ? "晚" : "早"} ${Math.abs(raw)} 分钟`;
   }
   if (unit) {
-    // A qualifier belongs to the measure, not the number: “含退货 50 件”
-    // would make the total sound like a count of returns.
+    // Keep the qualifier on the whole measure, after the value and unit.
     const qualified = label.match(/^(.+?)[，,]\s*((?:含|包含|包括|不含|不包括).+)$/u);
-    return qualified ? `${qualified[1]} ${value} ${unit}（${qualified[2]}）` : `${label} ${value} ${unit}`;
+    const subject = (qualified?.[1] ?? label).replace(/(.+)数量$/u, "$1");
+    return `${subject} ${value} ${unit}` + (qualified ? `（${qualified[2]}）` : "");
   }
   if (typeof raw === "number" || (typeof raw === "string" && /^\d{4}-\d\d-\d\dT/.test(raw)))
     return `${label} ${value}`;
   return `${label}是${value}`;
 }
 
-function factSentence(ref: string, keys: string[], facts: Map<string, string>) {
-  const units = new Set(keys.map(k => quantityUnit(k, name => facts.has(name))));
+function factSentence(ref: string, keys: string[], facts: RowFacts) {
+  const units = new Set(keys.map(k => facts.units.get(k)));
   const descriptive = keys.filter(k => k !== "sourceRecords" && !units.has(k));
-  const clauses = (descriptive.length ? descriptive : keys).map(k => facts.get(k)!);
+  const clauses = (descriptive.length ? descriptive : keys).map(k => facts.text.get(k)!);
   const text = clauses.reduce((line, clause) =>
     line && !/[。！？.!?…]$/u.test(line) ? line + "，" + clause : line + clause, "");
   return text.replace(/[。.]$/u, "") + " [" + ref + "]。";
@@ -116,7 +113,7 @@ export function presentWeb(answer: WebSubmission, s: Session, tz: string, mentio
   for (const c of s.calls) if (!c.setup && !c.error) for (const row of c.rows)
     for (const src of provenance(record(row.properties) ?? row, roles.get(String(row.objectType)))) known.set(src.system + " | " + src.recordId, src);
   const evidence: Evidence[] = [];
-  const facts = new Map<string, Map<string, string>>();
+  const facts = new Map<string, RowFacts>();
   const totals: string[] = [];
   for (const source of answer.sources) {
     const c = cited.find(x => x.id === source.call)!;
@@ -140,16 +137,20 @@ export function presentWeb(answer: WebSubmission, s: Session, tz: string, mentio
       const keys = source.fields ?? (c.tool === "preview_action" ? ["displayName", "warnings"] :
         group ? ["key", "values", "objectCount"] : Object.keys(values));
       const ref = c.id + "/" + i;
-      const rowFacts = new Map<string, string>();
-      const unitFor = (k: string) => quantityUnit(k, u => Object.hasOwn(values, u) || labels.has(u));
-      const supportingUnits = keys.flatMap(k => {
-        const unit = unitFor(k);
-        return unit && typeof values[unit] === "string" ? [unit] : [];
-      });
-      const fields = [...new Set([...keys, ...supportingUnits])].map(k => {
-        const label = labels.get(k) ?? k, value = display(k, values[k], tz);
-        const unit = unitFor(k);
-        rowFacts.set(k, fact(k, label, value, unit && typeof values[unit] === "string" ? values[unit] : "", values[k]));
+      const columns = new Map(labels);
+      for (const k of Object.keys(values)) if (!columns.has(k)) columns.set(k, k);
+      const pairs = quantityUnits(columns);
+      const rowFacts: RowFacts = { text: new Map(), units: new Map() };
+      for (const k of keys) {
+        const u = pairs.get(k), raw = values[k];
+        if (u && typeof values[u] === "string" && values[u].trim() &&
+            (typeof raw === "number" || (typeof raw === "string" && /^-?\d+(?:\.\d+)?$/.test(raw))))
+          rowFacts.units.set(k, u);
+      }
+      const fields = [...new Set([...keys, ...rowFacts.units.values()])].map(k => {
+        const label = labels.get(k) ?? k, value = display(values[k], tz, pairs.has(k));
+        const unit = rowFacts.units.get(k);
+        rowFacts.text.set(k, fact(k, label, value, unit ? String(values[unit]) : "", values[k]));
         return { label, value };
       });
       facts.set(ref, rowFacts);
@@ -184,8 +185,8 @@ export function presentWeb(answer: WebSubmission, s: Session, tz: string, mentio
     return factSentence(ref, h.fields, facts.get(ref)!);
   });
   if (!leads.length) {
-    for (const [ref, row] of [...facts].filter(([, row]) => row.size).slice(0, 3))
-      leads.push(factSentence(ref, [...row.keys()].slice(0, 4), row));
+    for (const [ref, row] of [...facts].filter(([, row]) => row.text.size).slice(0, 3))
+      leads.push(factSentence(ref, [...row.text.keys()].slice(0, 4), row));
     if (!leads.length && !totals.length)
       for (const c of cited) leads.push(`${receiptLabels(s, c).title}返回 ${c.rows.length} 条记录 [${c.id}]。`);
   }

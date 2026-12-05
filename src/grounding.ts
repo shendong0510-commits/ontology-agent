@@ -111,7 +111,7 @@ export function clarificationFor(pending: Iterable<Resolution>): Submission | un
 }
 
 // Only a whole identity lookup establishes that an identifier is missing. An empty
-// search that also filters by supplier or a delivery window cannot establish that.
+// search restricted by other properties cannot establish that.
 function equalities(call: CallRecord, doc: Fields) {
   if (call.tool === "find_objects" && !call.arguments.properties && !call.arguments.primaryKeys && call.exhaustive && !call.truncated && !call.rows.length)
     return [{ term: String(call.arguments.text), primary: true }];
