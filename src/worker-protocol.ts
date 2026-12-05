@@ -22,6 +22,8 @@ export interface TurnResponse {
     action?: ChatAction;
     usedFunctions?: string[];
     message: string;
+    basis?: string;
+    details?: string;
     evidence: ReturnType<typeof presentWeb>["evidence"];
     steps?: ReturnType<typeof presentWeb>["steps"];
     candidates?: { index: number; label: string; detail?: string }[];

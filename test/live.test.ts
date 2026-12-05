@@ -50,8 +50,8 @@ test("the rendered time comes from the cited historical function call", () => {
     calls: [receipt("c1", { arguments: { asOf: "2030-01-01T09:00:00Z" } })],
   } as unknown as Awaited<ReturnType<typeof openOntology>>;
   const message = renderReceipts(submission("c1"), session, "UTC");
-  assert.match(message, /2030\/01\/01 09:00:00/);
-  assert.doesNotMatch(message, /14:00:00/);
+  assert.match(message, /2030\/01\/01 09:00（UTC）/);
+  assert.doesNotMatch(message, /14:00/);
 });
 
 test("older tool definitions take display labels from the same published function version", () => {

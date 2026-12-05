@@ -17,7 +17,9 @@ function makeSession(calls: CallRecord[]) {
     ] }],
     definitions: [{ name: "fn_Timing", title: "偏差核实", outputSchema: { properties: { data: { properties: { rows: {
       items: { properties: { stage: { title: "晚点环节" }, difference: { title: "签到相对预约的分钟差" },
-        quantity: { title: "已清点数量，含待检件" }, status: { title: "清点状态" } } },
+        quantity: { title: "已清点数量，含待检件" }, status: { title: "清点状态" },
+        committedQuantity: { title: "本份承诺补送量" }, commitmentUnit: { title: "补送计量单位" },
+        onTime: { title: "是否准时" }, description: { title: "上报原文" }, reportedBy: { title: "上报人" } } },
     } } } } } }],
   } as unknown as Session;
 }
@@ -29,6 +31,8 @@ test("social replies come from the selected act and cannot turn case data into a
   assert.match(reply.message, /Hi!/);
   assert.deepEqual(reply.evidence, []);
   assert.deepEqual(reply.steps, []);
+  assert.equal(reply.basis, undefined);
+  assert.equal(reply.details, undefined);
   assert.match(presentWeb({ ...greeting, act: "capabilities", language: "zh" }, s, "UTC").message, /偏差核实/);
   assert.ok(checkSources({ ...greeting, act: "made-up" }, []).length);
   assert.ok(checkSources({ ...greeting, sources: [{ call: "c1" }] }, []).length);
@@ -68,6 +72,33 @@ test("a confirmed state leads the quantity without making its qualifier look lik
   const view = presentWeb(answer, s, "UTC");
   assert.match(view.message, /^已清点，已清点数量 12 件（含待检件） \[c2\/0\]/u);
   assert.deepEqual(view.evidence[0].fields.find(f => f.label === "已清点数量，含待检件"), { label: "已清点数量，含待检件", value: "12" });
+});
+
+test("function vouchers keep each source's own timestamps even without other object reads", () => {
+  const lookup = call("c7", "fn_Timing", [{ receipt: "第一笔" }, { receipt: "第二笔" }]);
+  const slip = { system: "WMS", recordId: "GR/20261202/0002/01",
+    occurredAt: "2026-12-02T03:26:00Z", ingestedAt: "2026-12-02T03:28:00Z" };
+  lookup.rowSources = [[{ system: "WMS", recordId: "first" }], [{ system: "ERP", recordId: "order" }, slip]];
+  const view = presentWeb({ mode: "records", sources: [{ call: "c7", rows: [1] }] }, makeSession([lookup]), "Asia/Shanghai");
+  assert.deepEqual(view.evidence.map(e => [e.ref, e.sources]), [["c7/1", lookup.rowSources[1]]]);
+});
+
+test("highlights and fallback prose use business units, Chinese booleans and the source's time precision", () => {
+  const fields = { committedQuantity: "4.00", commitmentUnit: "件", unit: "箱", onTime: false,
+    description: "已调整接车顺序。", reportedBy: "何峰", checked: true,
+    firstAt: "2026-12-02T03:26:00Z", secondAt: "2026-12-02T03:26:07Z" };
+  const s = makeSession([call("c3", "fn_Timing", [fields])]);
+  const render = (keys: string[], highlight: boolean) => presentWeb({ mode: "records", sources: [{ call: "c3", fields: keys }],
+    ...(highlight && { highlights: [{ call: "c3", row: 0, fields: keys }] }) }, s, "Asia/Shanghai");
+  for (const highlight of [true, false]) {
+    const qty = render(["committedQuantity", "commitmentUnit", "onTime", "checked"], highlight);
+    assert.match(qty.message, /^承诺补送 4 件，是否准时：否，checked：是 \[c3\/0\]。$/);
+    assert.match(render(["committedQuantity"], highlight).message, /承诺补送 4 件/);
+    const note = render(["description", "reportedBy", "firstAt", "secondAt"], highlight);
+    assert.match(note.message, /接车顺序。上报人是何峰/);
+    assert.match(note.message, /11:26，secondAt .*11:26:07 \[c3\/0\]/);
+    assert.equal(note.evidence[0].fields[0].value, fields.description);
+  }
 });
 
 test("an empty scoped query has a real call reference; candidates keep the submitted order", () => {

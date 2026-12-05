@@ -91,7 +91,9 @@ test("matched fields distinguish a published alias from a code, and the displaye
   const context = answerContext(body, calls, [match], undefined, "UTC");
   const view = { calls, catalog: [alias], definitions: [], profile: "test" } as unknown as Parameters<typeof presentWeb>[1];
   const web = presentWeb(body, view, "UTC", [match], false, context);
-  assert.match(web.message, /按华源设备有限公司查 \[c1\/0\]/);
+  assert.doesNotMatch(web.message, /按华源设备有限公司查|查询明细/);
+  assert.match(web.basis!, /按华源设备有限公司查 \[c1\/0\]/);
+  assert.match(web.details!, /查询明细.*\[c2\]/);
   assert.equal(web.evidence.find(e => e.ref === "c1/0")?.object?.primaryKey, "K1");
   assert.equal(answerContext(body, calls, [{ ...match, candidates: [{ ...match.candidates[0], key: "K2" }] }], undefined, "UTC").names.length, 0);
   for (const [text, term, kind, status] of [

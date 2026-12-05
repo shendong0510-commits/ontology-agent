@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { shown } from "./field-display.ts";
 import type { CallRecord } from "./ontology.ts";
 
 type Fields = Record<string, unknown>;
@@ -6,13 +7,13 @@ export function groupDigest(groups: readonly Fields[]): string {
   return createHash("sha256").update(JSON.stringify(groups)).digest("hex");
 }
 
-export function groupReceipt(call: CallRecord, row: Fields) {
+export function groupReceipt(call: CallRecord, row: Fields, tz = "UTC") {
   if (call.tool !== "aggregate_objects" || !Array.isArray(row.key) || !Array.isArray(row.values)) return;
   const spec = call.aggregate;
-  const key = row.key.map((value, i) => (spec?.groupBy[i]?.property ?? i + 1) + "=" + String(value)).join("，") || "全部";
+  const key = row.key.map((value, i) => (spec?.groupBy[i]?.property ?? i + 1) + "=" + shown(value, tz)).join("，") || "全部";
   const values = row.values.map((value, i) => {
     const metric = spec?.metrics[i];
-    return String(metric?.op ?? "指标") + (metric?.property ? "(" + metric.property + ")" : "") + "=" + (value ?? "未记录");
+    return String(metric?.op ?? "指标") + (metric?.property ? "(" + metric.property + ")" : "") + "=" + shown(value, tz);
   }).join("，");
   const details: Fields[] = Array.isArray(row.sampleSources) ? row.sampleSources : [];
   const sources = (Array.isArray(row.sample) ? row.sample : []).map(primary => {

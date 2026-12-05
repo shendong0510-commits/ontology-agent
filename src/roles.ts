@@ -1,7 +1,15 @@
 export type Role = "sourceSystem" | "sourceRecordId" | "occurredAt" | "knowledgeTime" | "plannedAt";
 export type PropertyRoles = Partial<Record<Role, string>>;
+export type SourceRecord = { system: string; recordId: string; occurredAt?: string; ingestedAt?: string };
 type Fields = Record<string, unknown>;
 const roles = new Set<Role>(["sourceSystem", "sourceRecordId", "occurredAt", "knowledgeTime", "plannedAt"]);
+
+export function isRowSources(value: unknown, rows: number): value is SourceRecord[][] {
+  return Array.isArray(value) && value.length === rows && value.every(sources =>
+    Array.isArray(sources) && sources.every(s => s && typeof s.system === "string" && typeof s.recordId === "string" &&
+      (s.occurredAt === undefined || typeof s.occurredAt === "string") &&
+      (s.ingestedAt === undefined || typeof s.ingestedAt === "string")));
+}
 
 export function propertyRoles(type?: Fields): PropertyRoles {
   const assigned: PropertyRoles = {};

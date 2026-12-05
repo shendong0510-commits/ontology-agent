@@ -109,9 +109,36 @@
           "type": "string"
         },
         "message": {
+          "description": "答复正文。已核实答复在结论中引用查询凭证。",
           "minLength": 1,
           "title": "Message",
           "type": "string"
+        },
+        "basis": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "对象定位和业务时段说明，保留凭证引用。",
+          "title": "Basis"
+        },
+        "details": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "查询明细入口说明，保留查询引用。",
+          "title": "Details"
         },
         "evidence": {
           "items": {

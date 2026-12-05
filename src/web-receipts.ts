@@ -1,7 +1,8 @@
 import type { answerContext } from "./answer-context.ts";
 import { actionFromReceipt, actionNotice, type ChatAction } from "./action-preview.ts";
 import { groupReceipt } from "./aggregate-receipts.ts";
-import { provenance, rolesOf, type PropertyRoles } from "./roles.ts";
+import { quantityUnit } from "./field-display.ts";
+import { provenance, rolesOf, type PropertyRoles, type SourceRecord } from "./roles.ts";
 import type { CallRecord, openOntology } from "./ontology.ts";
 import { clarificationCandidates, conversationMessage, distinctCount, receiptLabels, shown, type Submission } from "./receipts.ts";
 import type { Resolution } from "./grounding.ts";
@@ -10,11 +11,10 @@ type Session = Awaited<ReturnType<typeof openOntology>>;
 type Fields = Record<string, unknown>;
 type Highlight = { call: string; row: number; fields: string[] };
 export type WebSubmission = Submission & { highlights?: Highlight[] };
-type Source = { system: string; recordId: string; occurredAt?: string; ingestedAt?: string };
-type Evidence = { ref: string; title: string; record: string; sources: Source[]; tool: string; requestId?: string;
+type Evidence = { ref: string; title: string; record: string; sources: SourceRecord[]; tool: string; requestId?: string;
   fields: { label: string; value: string }[]; object?: ReturnType<typeof objectLink> };
 type WebPresentation = {
-  message: string; evidence: Evidence[]; steps: NonNullable<ReturnType<typeof progressStep>>[];
+  message: string; basis?: string; details?: string; evidence: Evidence[]; steps: NonNullable<ReturnType<typeof progressStep>>[];
   candidates?: { index: number; label: string; detail: string }[]; action?: ChatAction;
 };
 const record = (v: unknown): Fields | undefined => v !== null && typeof v === "object" && !Array.isArray(v) ? v as Fields : undefined;
@@ -39,8 +39,9 @@ export function checkHighlights(answer: WebSubmission, calls: readonly CallRecor
   return [];
 }
 
-function originals(row: Fields, known: Map<string, Source>, roles?: PropertyRoles) {
+function originals(row: Fields, known: Map<string, SourceRecord>, roles?: PropertyRoles, sources?: SourceRecord[]) {
   const raw = provenance(record(row.properties) ?? row, roles);
+  if (sources) return raw.concat(sources.map(src => ({ ...known.get(src.system + " | " + src.recordId), ...src })));
   if (!Array.isArray(row.sourceRecords)) return raw;
   for (const ref of row.sourceRecords) {
     if (typeof ref !== "string") continue;
@@ -65,6 +66,13 @@ function display(key: string, v: unknown, tz: string) {
 }
 
 function fact(key: string, label: string, value: string, unit: string, raw: unknown) {
+  if (typeof raw === "boolean") return `${label}：${value}`;
+  if (key === "committedQuantity" && /承诺补送量/u.test(label))
+    return raw == null ? "补送数量未记录" : ["承诺补送", value, unit].filter(Boolean).join(" ");
+  if (label === "本份补送承诺") return raw == null ? "没有补送承诺记录" : "补送承诺单 " + value;
+  if (label === "本份承诺到厂时间") label = "承诺到厂时间";
+  if (label === "本份承诺的发运情况" && typeof raw === "string") return "补送" + value;
+  if (label === "可见补送承诺份数" && typeof raw === "number") return `有 ${value} 份补送承诺`;
   if (key === "status" && typeof raw === "string" && /^(已|未|待|正在)/u.test(raw)) return value;
   const delta = label.match(/^(.+)相对(.+)的分钟差$/u);
   if (delta && typeof raw === "number" && Number.isFinite(raw)) {
@@ -82,6 +90,15 @@ function fact(key: string, label: string, value: string, unit: string, raw: unkn
   return `${label}是${value}`;
 }
 
+function factSentence(ref: string, keys: string[], facts: Map<string, string>) {
+  const units = new Set(keys.map(k => quantityUnit(k, name => facts.has(name))));
+  const descriptive = keys.filter(k => k !== "sourceRecords" && !units.has(k));
+  const clauses = (descriptive.length ? descriptive : keys).map(k => facts.get(k)!);
+  const text = clauses.reduce((line, clause) =>
+    line && !/[。！？.!?…]$/u.test(line) ? line + "，" + clause : line + clause, "");
+  return text.replace(/[。.]$/u, "") + " [" + ref + "]。";
+}
+
 export function progressStep(s: Session, call: CallRecord, includeDiscovery: boolean) {
   if (call.setup || (!includeDiscovery && ["get_type", "describe_ontology"].includes(call.tool))) return;
   const title = receiptLabels(s, call).title;
@@ -95,7 +112,7 @@ export function presentWeb(answer: WebSubmission, s: Session, tz: string, mentio
   const action = answer.action && actionFromReceipt(answer.action, s.calls);
   const cited = answer.sources.map(source => s.calls.find(c => c.id === source.call)!);
   const roles = rolesOf(s.catalog);
-  const known = new Map<string, Source>();
+  const known = new Map<string, SourceRecord>();
   for (const c of s.calls) if (!c.setup && !c.error) for (const row of c.rows)
     for (const src of provenance(record(row.properties) ?? row, roles.get(String(row.objectType)))) known.set(src.system + " | " + src.recordId, src);
   const evidence: Evidence[] = [];
@@ -118,16 +135,21 @@ export function presentWeb(answer: WebSubmission, s: Session, tz: string, mentio
     for (const [i, row] of c.rows.entries()) {
       if (source.rows && !source.rows.includes(i)) continue;
       const props = record(row.properties);
-      const group = groupReceipt(c, row);
+      const group = groupReceipt(c, row, tz);
       const values = group ? { ...row, key: group.key, values: group.values, objectCount: row.objectCount } : props ? { primaryKey: row.primaryKey, title: row.title, ...props } : row;
       const keys = source.fields ?? (c.tool === "preview_action" ? ["displayName", "warnings"] :
         group ? ["key", "values", "objectCount"] : Object.keys(values));
       const ref = c.id + "/" + i;
       const rowFacts = new Map<string, string>();
-      const fields = keys.map(k => {
+      const unitFor = (k: string) => quantityUnit(k, u => Object.hasOwn(values, u) || labels.has(u));
+      const supportingUnits = keys.flatMap(k => {
+        const unit = unitFor(k);
+        return unit && typeof values[unit] === "string" ? [unit] : [];
+      });
+      const fields = [...new Set([...keys, ...supportingUnits])].map(k => {
         const label = labels.get(k) ?? k, value = display(k, values[k], tz);
-        const unit = /quantity|amount/i.test(k) && typeof values.unit === "string" && keys.includes("unit") ? values.unit : "";
-        rowFacts.set(k, fact(k, label, value, unit, values[k]));
+        const unit = unitFor(k);
+        rowFacts.set(k, fact(k, label, value, unit && typeof values[unit] === "string" ? values[unit] : "", values[k]));
         return { label, value };
       });
       facts.set(ref, rowFacts);
@@ -136,7 +158,7 @@ export function presentWeb(answer: WebSubmission, s: Session, tz: string, mentio
         Object.values(row).map(record).find(v => typeof v?.objectType === "string" && v.primaryKey != null)?.primaryKey;
       evidence.push({ ref, title, tool: c.tool, requestId: c.requestId,
         record: group ? [group.key, group.qualifier].filter(Boolean).join(" · ") : identity ? String(identity) : title + " · 第 " + (i + 1) + " 条",
-        sources: group?.sources ?? originals(row, known, roles.get(String(row.objectType))), fields, ...(obj && { object: obj }) });
+        sources: group?.sources ?? originals(row, known, roles.get(String(row.objectType)), c.rowSources?.[i]), fields, ...(obj && { object: obj }) });
     }
   }
   if (answer.mode === "clarify") {
@@ -158,14 +180,14 @@ export function presentWeb(answer: WebSubmission, s: Session, tz: string, mentio
   const contextOnly = (h: Highlight) => h.fields.every(k => /Id$|Code$|No$|Name$|Window(?:Start|End)$|^(primaryKey|title)$/.test(k));
   highlights.sort((x, y) => Number(contextOnly(x)) - Number(contextOnly(y)));
   const leads = highlights.map(h => {
-    const ref = h.call + "/" + h.row, f = facts.get(ref)!;
-    const hasQuantity = h.fields.some(k => /quantity|amount/i.test(k));
-    const descriptive = h.fields.filter(k => k !== "sourceRecords" && !(k === "unit" && hasQuantity));
-    return (descriptive.length ? descriptive : h.fields).map(k => f.get(k)).join("，") + " [" + ref + "]。";
+    const ref = h.call + "/" + h.row;
+    return factSentence(ref, h.fields, facts.get(ref)!);
   });
   if (!leads.length) {
-    for (const e of evidence.filter(e => e.fields.length).slice(0, 3))
-      leads.push(e.fields.slice(0, 4).map(f => f.label + "为" + f.value).join("，") + " [" + e.ref + "]。");
+    for (const [ref, row] of [...facts].filter(([, row]) => row.size).slice(0, 3))
+      leads.push(factSentence(ref, [...row.keys()].slice(0, 4), row));
+    if (!leads.length && !totals.length)
+      for (const c of cited) leads.push(`${receiptLabels(s, c).title}返回 ${c.rows.length} 条记录 [${c.id}]。`);
   }
   for (const source of context?.names ?? []) {
     if (evidence.some(e => e.ref === source.ref)) continue;
@@ -177,6 +199,8 @@ export function presentWeb(answer: WebSubmission, s: Session, tz: string, mentio
   const summary = [...leads, ...totals].join("\n\n");
   // Keep every requested row accessible even when only the key facts lead the message.
   const groups = cited.filter(c => c.rows.length).map(c => receiptLabels(s, c).title + " [" + c.id + "]");
-  return { message: [summary, context?.message, groups.length ? "查询明细可查看" + groups.join("、") + "。" : "", action && actionNotice].filter(Boolean).join("\n\n"),
+  return { message: [summary, action && actionNotice].filter(Boolean).join("\n\n"),
+    ...(context?.message && { basis: context.message }),
+    ...(groups.length && { details: "查询明细可查看" + groups.join("、") + "。" }),
     evidence, steps, ...(action && { action }) };
 }

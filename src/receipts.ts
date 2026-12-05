@@ -1,3 +1,5 @@
+import { shown } from "./field-display.ts";
+export { shown } from "./field-display.ts";
 import { actionFromReceipt, actionNotice, type ActionReference } from "./action-preview.ts";
 import { groupDigest, groupReceipt } from "./aggregate-receipts.ts";
 import type { AnswerWindow } from "./window.ts";
@@ -194,30 +196,6 @@ export async function functionResultLabels(s: Session, call: CallRecord, signal?
   return fieldLabels(s, call);
 }
 
-export function shown(value: unknown, tz: string): string {
-  if (value === null || value === undefined) return "未记录";
-  if (Array.isArray(value)) return value.length ? value.map((v) => shown(v, tz)).join("、") : "无";
-  if (rec(value)) {
-    const v = value as Fields;
-    if (v.primaryKey !== undefined)
-      return v.title && v.title !== v.primaryKey ? `${v.title}（${v.primaryKey}）` : String(v.primaryKey);
-    return JSON.stringify(value);
-  }
-  if (typeof value === "string" && /^\d{4}-\d\d-\d\dT/.test(value) && Number.isFinite(Date.parse(value))) {
-    return new Intl.DateTimeFormat("zh-CN", {
-      timeZone: tz,
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-      hour: "2-digit",
-      minute: "2-digit",
-      second: "2-digit",
-      hourCycle: "h23",
-    }).format(new Date(value));
-  }
-  return String(value);
-}
-
 export function renderReceipts(submission: Submission, s: Session, tz: string): string {
   if (submission.mode === "conversation") return conversationMessage(submission, s);
   const lines: string[] = [];
@@ -270,7 +248,7 @@ export function renderReceipts(submission: Submission, s: Session, tz: string): 
     }
     for (const [i, row] of call.rows.entries()) {
       if (source.rows && !source.rows.includes(i)) continue;
-      const group = groupReceipt(call, row);
+      const group = groupReceipt(call, row, tz);
       if (group) {
         lines.push(`${group.key}，${group.values}，对象数 ${row.objectCount} [${call.id}/${i}]`);
         if (group.qualifier) lines.push(group.qualifier + "：" + group.sources.map(s => s.system + " / " + s.recordId).join("、"));

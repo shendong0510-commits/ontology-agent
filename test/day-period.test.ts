@@ -60,7 +60,7 @@ test("planner applies the published field and verifies the same instant, includi
   const window = inferredPeriodWindow(answer, calls, types, period)!;
   assert.equal(window.property, "due");
   assert.deepEqual(checkWindow({ ...answer, window }, calls, types, period), []);
-  assert.match(answerContext({ ...answer, window }, calls, [], period, "UTC").message, /上午.*00:00 至 12:00/);
+  assert.match(answerContext({ ...answer, window }, calls, [], period, "UTC").message, /上午.*00:00 至 12:00.*\[c1\]/);
   assert.match(checkWindow({ ...answer, window, sources: [{ call: "c2" }] }, calls, types, period)[0], /时段之外/);
 });
 

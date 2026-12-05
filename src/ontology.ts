@@ -2,7 +2,8 @@ import { normalizeEndOfDay, normalizeToolTimes } from "./tool-time.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { traceFetch, traceScope, withCallId } from "./tracing.ts";
 import { groupDigest } from "./aggregate-receipts.ts";
-import { rolesOf, voucherFields } from "./roles.ts";
+import { quantityUnit } from "./field-display.ts";
+import { isRowSources, rolesOf, voucherFields, type SourceRecord } from "./roles.ts";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import {
   McpClient, McpError, McpHttpError, McpTimeoutError, StreamableHttpTransport,
@@ -25,6 +26,7 @@ export interface CallRecord {
   tool: string;
   arguments: Fields;
   rows: Fields[];
+  rowSources?: SourceRecord[][];
   readContext?: Fields;
   implementation?: Fields;
   requestId?: string;
@@ -164,6 +166,7 @@ export async function openOntology(allowedTools: readonly string[] | "discover",
   let baseline: Fields | undefined;
   const dynamic = allowedTools === "discover";
   let roles = rolesOf([]);
+  let catalog: Fields[] = [];
   let asOf = "";
 
   const request = async (entry: CallRecord, signal?: AbortSignal) => {
@@ -207,6 +210,8 @@ export async function openOntology(allowedTools: readonly string[] | "discover",
     const context = data && record(data.readContext ?? envelope?.readContext);
     if (context) entry.readContext = context;
     if (data && record(data.implementation)) entry.implementation = record(data.implementation);
+    if (data && (name.startsWith("fn_") || name === "run_function") && isRowSources(data.rowSources, entry.rows.length))
+      entry.rowSources = data.rowSources;
     if (typeof envelope?.requestId === "string") entry.requestId = envelope.requestId;
     if (typeof data?.total === "number") entry.total = data.total;
     if (name === "aggregate_objects" && data) entry.aggregate = {
@@ -257,9 +262,11 @@ export async function openOntology(allowedTools: readonly string[] | "discover",
     if (asOf && timedReads.has(name)) args = { ...args, knownAt: asOf };
     const query = name === "search_objects" ? record(args.query) : undefined;
     const provenance = voucherFields(roles.get(String(args.objectType)));
-    if (provenance.length && Array.isArray(query?.select) && query.select.length) {
-      // Projected reads still need their voucher when the user opens a row citation.
-      const select = [...new Set([...query.select, ...provenance])];
+    if (Array.isArray(query?.select) && query.select.length) {
+      const properties = catalog.find(t => t.apiName === args.objectType)?.properties;
+      const available = new Set(Array.isArray(properties) ? properties.map(p => p.apiName) : []);
+      const units = query.select.flatMap(k => typeof k === "string" ? quantityUnit(k, name => available.has(name)) ?? [] : []);
+      const select = [...new Set([...query.select, ...provenance, ...units])];
       if (select.length <= 200) args = { ...args, query: { ...query, select } };
     }
     const key = canonical([name, args]);
@@ -304,7 +311,6 @@ export async function openOntology(allowedTools: readonly string[] | "discover",
       return definition;
     }
     const definitions = dynamic ? available.filter(t => t.annotations?.readOnlyHint === true) : [...new Set(allowedTools)].map(readable);
-    let catalog: Fields[] = [];
     let guidance: ScopeGuidance | undefined;
     if ("objectType" in dataTime) {
       const { objectType, property } = dataTime;
