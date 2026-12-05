@@ -2,9 +2,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { validateToolCall } from "@earendil-works/pi-ai";
 import { normalizeEndOfDay, normalizeToolTimes } from "../src/tool-time.ts";
-import { answerSchema } from "../src/turn/verify.ts";
+import { answerSchema, verifySubmission } from "../src/turn/verify.ts";
 import { answerContext } from "../src/answer-context.ts";
-import { resolveDayPeriod } from "../src/day-period.ts";
+import { resolveCalendar, resolveDayPeriod } from "../src/day-period.ts";
+import { dedicatedFunctionParameters } from "../src/function-signature.ts";
 import { createQueryTool } from "../src/planner.ts";
 import type { CallRecord, openOntology } from "../src/ontology.ts";
 import { checkWindow, inferredPeriodWindow } from "../src/window.ts";
@@ -99,4 +100,80 @@ test("verifies function references against original timestamps from a whole-day 
     assert.equal(inferredPeriodWindow(answer, calls, types, period), undefined);
     assert.match(checkWindow({ ...answer, window }, calls, types, period)[0], /时段之外/);
   }
+});
+
+const context = { types, question: "", zone: "Asia/Shanghai", ambiguousReads: new Set<string>(), web: true };
+const readContext = { profileId: "sample", ontologyVersion: 1, scopeFingerprint: "reader" };
+const receipt = (id: string, tool: string, args: CallRecord["arguments"], rows: CallRecord["rows"]): CallRecord =>
+  ({ id, tool, arguments: args, rows, requestId: "request-" + id, readContext });
+const date = { type: "string", format: "date" };
+const instant = { type: "string", format: "date-time" };
+const range = dedicatedFunctionParameters({ properties: { startDate: date, endDate: date, asOf: instant } });
+const subject = { objectType: "Job", primaryKey: "J1" };
+const fnRow = { result: [{ subject }], total: 7 };
+
+test("week and day receipts prove an explicitly submitted matching date window", () => {
+  for (const question of ["这周应到多少？", "今天应到多少？"]) {
+    const calendar = resolveCalendar(question, asOf, context.zone)!;
+    assert.ok(calendar);
+    const answer = { mode: "records", window: { objectType: "Job", property: "due", gte: calendar.gte, lt: calendar.lt },
+      sources: [{ call: "c1" }] };
+    const args = { startDate: calendar.startDate, endDate: calendar.endDate, asOf };
+    const fn = { ...receipt("c1", "fn_Report", args, [fnRow]), functionParameters: range };
+    const check = (...calls: CallRecord[]) => verifySubmission(answer, calls, { ...context, question, calendar });
+    assert.deepEqual(check(fn).errors, []);
+    if (calendar.startDate === calendar.endDate) {
+      const daily = { ...fn, arguments: { serviceDate: calendar.startDate },
+        functionParameters: dedicatedFunctionParameters({ properties: { serviceDate: date } }) };
+      assert.deepEqual(check(daily).errors, []);
+      assert.deepEqual(check({ ...daily, functionParameters: dedicatedFunctionParameters({ properties: { serviceDate: date, otherDate: date } }) }).reasonCodes,
+        ["TIME_CONSTRAINT", "EVIDENCE_INSUFFICIENT"]);
+    }
+    assert.deepEqual(check({ ...fn, arguments: { ...args, endDate: "2030-06-23" } }).reasonCodes,
+      ["TIME_CONSTRAINT", "EVIDENCE_INSUFFICIENT"]);
+    assert.deepEqual(check({ ...fn, functionParameters: dedicatedFunctionParameters({ properties: { asOf: instant,
+      startDate: { type: "string" }, endDate: { type: "string" } } }) }).reasonCodes,
+      ["TIME_CONSTRAINT", "EVIDENCE_INSUFFICIENT"]);
+    const outside = receipt("c2", "get_object", subject, [{ ...subject, properties: { due: calendar.lt } }]);
+    assert.deepEqual(check(fn, outside).reasonCodes, ["TIME_CONSTRAINT", "OUTSIDE_WINDOW"]);
+  }
+});
+
+test("a matching timestamp filter can prove a shift and a calendar date cannot", () => {
+  const period = resolve("上午应到哪些工单")!;
+  const calendar = resolveCalendar("上午应到哪些工单", asOf, context.zone)!;
+  const window = { ...period.field!, gte: period.gte, lt: period.lt };
+  const fn = receipt("c1", "fn_Report", { parameters: { gte: period.gte, lt: "2030-06-21T12:00:00+08:00" } }, [fnRow]);
+  fn.functionParameters = dedicatedFunctionParameters({ properties: { parameters: { properties: { gte: instant, lt: instant } } } });
+  const answer = { mode: "records" as const, sources: [{ call: "c1" }] };
+  const check = (call: CallRecord, declared = window) =>
+    verifySubmission({ ...answer, window: declared }, [call], { ...context, period, calendar });
+  assert.deepEqual(check(fn).errors, []);
+  assert.deepEqual(check(fn, { ...window, property: "synced" }).reasonCodes, ["TIME_CONSTRAINT", "INVALID_FIELD"]);
+  assert.deepEqual(check(fn, { ...window, lt: calendar.lt }).reasonCodes, ["TIME_CONSTRAINT", "WINDOW_MISMATCH"]);
+  const wholeDay = { ...fn, arguments: { startDate: period.date, endDate: period.date }, functionParameters: range };
+  assert.deepEqual(check(wholeDay).reasonCodes, ["TIME_CONSTRAINT", "EVIDENCE_INSUFFICIENT"]);
+  assert.equal(inferredPeriodWindow(answer, [fn], types, period), undefined);
+  assert.deepEqual(verifySubmission(answer, [fn], { ...context, period, calendar }).errors, []);
+  assert.match(answerContext(answer, [fn], [], period, "UTC").message, /^本轮“上午”指 /);
+});
+
+test("omitting a window rejects only cited dates proven to be outside the published field", () => {
+  const period = resolve("上午应到哪些工单")!;
+  const answer = (call: string, rows?: number[]) => ({ mode: "records", sources: [{ call, rows }] });
+  const verify = (call: string, reads: CallRecord[], rows?: number[]) => verifySubmission(answer(call, rows), reads, { ...context, period });
+  const read = (due: unknown, objectType = subject.objectType) => receipt("c2", "get_object",
+    { ...subject, objectType }, [{ ...subject, objectType, properties: { due } }]);
+  const fn = receipt("c1", "fn_Report", {}, [fnRow, { total: 11 }]);
+  const outside = read(period.lt);
+  assert.deepEqual(verify("c2", [outside]).errors, ["c2/0 引用了所声明时段之外的对象。"]);
+  assert.deepEqual(verify("c1", [fn, outside]).reasonCodes, ["TIME_CONSTRAINT", "OUTSIDE_WINDOW"]);
+  assert.deepEqual(verify("c1", [fn, outside], [1]).errors, []);
+  for (const uncertain of [read(undefined), read("2030-06-21"), read("2030-02-30T12:15:00+08:00"),
+    read(period.gte), read(period.lt, "Other")]) {
+    assert.deepEqual(verify("c2", [uncertain]).errors, []);
+    assert.deepEqual(verify("c1", [fn, uncertain]).errors, []);
+  }
+  assert.deepEqual(verify("c1", [fn, outside, { ...read(period.gte), id: "c3" }]).errors, []);
+  assert.deepEqual(verifySubmission(answer("c2"), [outside], { ...context, period: { ...period, field: undefined } }).errors, []);
 });

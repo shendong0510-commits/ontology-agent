@@ -1,5 +1,6 @@
 import type { openOntology, ScopeGuidance } from "../ontology.ts";
 import type { CalendarRange } from "../day-period.ts";
+import { ToolRejection } from "../rejections.ts";
 
 type Session = Pick<Awaited<ReturnType<typeof openOntology>>, "lookup">;
 type Predicate = Record<string, unknown>;
@@ -26,7 +27,7 @@ export async function candidateKeys(session: Session, rule: NonNullable<ReturnTy
   for (const qualifier of rule.qualifiers) {
     const page = await session.lookup("search_objects", { objectType: qualifier.type,
       query: { select: [qualifier.title], pageSize: 200 } }, signal, "preparation");
-    if (page.entry.nextCursor) throw new Error("限定名称超过本次可核对范围，请给出更具体的名称。");
+    if (page.entry.nextCursor) throw new ToolRejection("QUERY_SCOPE_TOO_LARGE", "限定名称超过本次可核对范围，请给出更具体的名称。");
     const titles = page.entry.rows.map(r => ({ key: r.primaryKey, title: norm(String(r.title ?? "")) }));
     const keys = titles.filter(({ title }) => {
       if (title && text.includes(title)) return true;
@@ -42,7 +43,7 @@ export async function candidateKeys(session: Session, rule: NonNullable<ReturnTy
   if (!conditions.length) return;
   const result = await session.lookup("search_objects", { objectType: rule.source,
     query: { select: [rule.key, rule.date], filter: { all: conditions }, pageSize: 200 } }, signal, "preparation");
-  if (result.entry.nextCursor) throw new Error("限定范围内的记录超过 200 行，请缩小对象范围或日期。");
+  if (result.entry.nextCursor) throw new ToolRejection("QUERY_SCOPE_TOO_LARGE", "限定范围内的记录超过 200 行，请缩小对象范围或日期。");
   return [...new Set(result.entry.rows.flatMap(row => {
     const key = (row.properties as Record<string, unknown> | undefined)?.[rule.key];
     return typeof key === "string" || typeof key === "number" ? [key] : [];

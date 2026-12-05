@@ -3,6 +3,7 @@ import { getCurrentSystemPrompt, getCurrentTools, type Api, type Model, type Usa
 import { normalizeToolTimes } from "./tool-time.ts";
 import { validateEvidence } from "./evidence.ts";
 import { orderedOntologyTools, type CallRecord } from "./ontology.ts";
+import type { ReportVerification, ToolReason, VerificationReason } from "./rejections.ts";
 import { traceScope, withAgentTrace, withToolSpans } from "./tracing.ts";
 
 const maxTurns = 12;
@@ -30,7 +31,7 @@ interface AskOptions extends RenderContext {
   model: Model<Api>;
   streamFn: StreamFn;
   renderer?: AnswerRenderer;
-  verify?: (candidate: unknown, calls: readonly CallRecord[]) => string[];
+  verify?: (candidate: unknown, calls: readonly CallRecord[], report?: ReportVerification) => string[];
   pendingClarification?: (draft: unknown) => Answer | undefined;
   thinkingLevel?: ThinkingLevel;
   stopRequested?: () => string | undefined;
@@ -84,8 +85,12 @@ ${options.includesSessionTime ? "" : `当前数据时刻：${asOf}\n\n`}${option
       return options.pendingClarification?.(prepared) ?? prepared;
     },
     async execute(id, candidate) {
-      const errors = (options.verify ?? validateEvidence)(candidate, calls);
-      tracing?.verify(id, errors);
+      const reasonCodes = new Set<VerificationReason>();
+      const errors = (options.verify ?? validateEvidence)(candidate, calls, tracing && ((reason, legacy) => {
+        if (legacy) reasonCodes.add(legacy);
+        reasonCodes.add(reason);
+      }));
+      tracing?.verify(id, errors.length > 0, [...reasonCodes]);
       if (!errors.length) answer = candidate as Answer;
       const text = errors.length ? errors.slice(0, 8).join("\n") : "答卷通过核对。";
       return { content: [{ type: "text", text }], details: {}, isError: errors.length > 0 };
@@ -108,12 +113,16 @@ ${options.includesSessionTime ? "" : `当前数据时刻：${asOf}\n\n`}${option
       return options.streamFn(model, context, streamOptions);
     },
     async beforeToolCall({ toolCall }) {
+      const block = (code: ToolReason, reason: string) => {
+        tracing?.rejectTool(toolCall.id, code);
+        return { block: true, reason };
+      };
       const stop = options.stopRequested?.();
-      if (stop) return { block: true, reason: stop };
-      if (answer) return { block: true, reason: "已收到通过核对的答卷。" };
-      if (overLimit.has(toolCall.id)) return { block: true, reason: "已到工具调用上限。" };
+      if (stop) return block("STOP_REQUESTED", stop);
+      if (answer) return block("ANSWER_ALREADY_ACCEPTED", "已收到通过核对的答卷。");
+      if (overLimit.has(toolCall.id)) return block("TOOL_LIMIT_REACHED", "已到工具调用上限。");
       const repeatedSubmit = toolCall.name === submit && tools.some(call => call.tool === submit);
-      if (repeatedSubmit) return { block: true, reason: "请先看本轮交卷结果，再修正。" };
+      if (repeatedSubmit) return block("SUBMISSION_ALREADY_ATTEMPTED", "请先看本轮交卷结果，再修正。");
     },
     finishTurn({ message, toolResults }) {
       modelFailed = message.stopReason === "error" || message.stopReason === "aborted";
@@ -138,7 +147,7 @@ ${options.includesSessionTime ? "" : `当前数据时刻：${asOf}\n\n`}${option
       tools = [];
       overLimit.clear();
     } else if (event.type === "tool_execution_start") {
-      tracing?.startTool(event.toolCallId, allTools.some(t => t.name === event.toolName) ? event.toolName : "unknown_tool");
+      tracing?.startTool(event.toolCallId, allTools.some(t => t.name === event.toolName) ? event.toolName : "unknown_tool", event.args);
       if (++toolCount > maxToolCalls) overLimit.add(event.toolCallId);
     } else if (event.type === "message_end" && event.message.role === "assistant") {
       tracing?.endModel(event.message);

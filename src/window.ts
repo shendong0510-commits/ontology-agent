@@ -1,7 +1,9 @@
 import { dayEndPattern, normalizeEndOfDay } from "./tool-time.ts";
-import type { DayPeriod } from "./day-period.ts";
+import type { CalendarRange, DayPeriod } from "./day-period.ts";
+import { functionValues } from "./function-signature.ts";
 import type { CallRecord } from "./ontology.ts";
 import type { Submission } from "./receipts.ts";
+import { rejectVerification, type ReportVerification } from "./rejections.ts";
 import { propertyRoles } from "./roles.ts";
 
 type Fields = Record<string, unknown>;
@@ -29,6 +31,14 @@ function timestamp(value: unknown) {
   catch { return NaN; }
 }
 
+function certainTimestamp(value: unknown) {
+  if (typeof value !== "string" || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/i.test(value))
+    return NaN;
+  const date = value.slice(0, 10);
+  const midnight = new Date(date + "T00:00:00Z");
+  return Number.isFinite(midnight.getTime()) && midnight.toISOString().slice(0, 10) === date ? timestamp(value) : NaN;
+}
+
 function references(value: unknown, type: string): string[] {
   if (Array.isArray(value)) return value.flatMap(item => references(item, type));
   const item = obj(value);
@@ -37,20 +47,80 @@ function references(value: unknown, type: string): string[] {
   return keys.concat(Object.values(item).flatMap(child => references(child, type)));
 }
 
-export function checkWindow(answer: Submission, calls: readonly CallRecord[], types: Map<string, Fields>, period?: DayPeriod): string[] {
+const objectReads = new Set(["get_object", "search_objects", "query_ontology", "traverse_link", "search_interface_objects"]);
+const functionRead = (call: CallRecord) => call.tool.startsWith("fn_") || call.tool === "run_function";
+type TimeField = { objectType: string; property: string };
+
+function objectTime(call: CallRecord, row: Fields | undefined, field: TimeField) {
+  if (!row || !objectReads.has(call.tool) ||
+      (row.objectType ?? call.arguments.objectType ?? (call.tool === "query_ontology" ? call.arguments.type : undefined)) !== field.objectType) return NaN;
+  return certainTimestamp(obj(row.properties)?.[field.property]);
+}
+
+function outsideReads(calls: readonly CallRecord[], field: TimeField, start: number, end: number, inclusive = false) {
+  const outside = (time: number) => time < start || (inclusive ? time > end : time >= end);
+  const byKey = new Map<string, Set<boolean>>();
+  for (const call of calls) {
+    if (call.setup || call.error || !objectReads.has(call.tool)) continue;
+    for (const row of call.rows) {
+      const key = row.primaryKey, time = objectTime(call, row, field);
+      if ((typeof key !== "string" && typeof key !== "number") || !Number.isFinite(time)) continue;
+      const values = byKey.get(String(key)) ?? new Set<boolean>();
+      values.add(outside(time));
+      byKey.set(String(key), values);
+    }
+  }
+  return {
+    row: (call: CallRecord, row: Fields | undefined) => outside(objectTime(call, row, field)),
+    key: (key: string) => {
+      const times = byKey.get(key);
+      return times?.size === 1 && times.has(true);
+    },
+  };
+}
+
+function functionMatchesWindow(call: CallRecord, window: AnswerWindow, period?: DayPeriod, calendar?: CalendarRange) {
+  if (!functionRead(call) || call.error || call.setup || !call.functionParameters || (!period && !calendar)) return false;
+  const { fields } = call.functionParameters, values = functionValues(call.arguments, call.functionParameters);
+  const start = certainTimestamp(window.gte), end = certainTimestamp(window.lt ?? window.lte);
+  if (!Number.isFinite(start) || !Number.isFinite(end)) return false;
+  if (!period && (window.lt === undefined || start !== timestamp(calendar?.gte) || end !== timestamp(calendar?.lt))) return false;
+  const declared = (name: string, base: "date" | "timestamp") => fields[name]?.base === base && !fields[name].array;
+  const upper = window.lt === undefined ? "lte" : "lt";
+  if (declared("gte", "timestamp") || declared(upper, "timestamp"))
+    return declared("gte", "timestamp") && declared(upper, "timestamp") &&
+      certainTimestamp(values.gte) === start && certainTimestamp(values[upper]) === end;
+  // Date inputs cover whole business dates. A date alone cannot prove a narrower shift.
+  if (upper !== "lt") return false;
+  const dates = period
+    ? period.start === "00:00" && period.end === "24:00" && { startDate: period.date, endDate: period.date }
+    : calendar;
+  if (!dates) return false;
+  if (declared("startDate", "date") || declared("endDate", "date"))
+    return declared("startDate", "date") && declared("endDate", "date") &&
+      values.startDate === dates.startDate && values.endDate === dates.endDate;
+  const dayParameters = Object.keys(fields).filter(name => name !== "asOf" && declared(name, "date"));
+  return dates.startDate === dates.endDate && dayParameters.length === 1 && values[dayParameters[0]] === dates.startDate;
+}
+
+export function checkWindow(answer: Submission, calls: readonly CallRecord[], types: Map<string, Fields>, period?: DayPeriod,
+  report?: ReportVerification, calendar?: CalendarRange, allowFunctionProof = true): string[] {
   if (!("window" in answer)) return [];
+  const reject = (reason: Parameters<ReportVerification>[0], message: string) =>
+    rejectVerification(report, reason, message, "TIME_CONSTRAINT");
   const window = answer.window;
-  if (answer.mode !== "records" || !window || typeof window !== "object") return ["只有记录答卷可以声明时间窗。"];
+  if (answer.mode !== "records" || !window || typeof window !== "object") return reject("INVALID_WINDOW", "只有记录答卷可以声明时间窗。");
   const until = window.lt ?? window.lte;
-  if ((window.lt === undefined) === (window.lte === undefined) || !(timestamp(window.gte) < timestamp(until)))
-    return ["时间窗须使用带时区的起止时间，结束条件须在 lt、lte 中选择一个。"];
+  const start = timestamp(window.gte), end = timestamp(until);
+  if ((window.lt === undefined) === (window.lte === undefined) || !(start < end))
+    return reject("INVALID_WINDOW", "时间窗须使用带时区的起止时间，结束条件须在 lt、lte 中选择一个。");
   const doc = types.get(window.objectType);
   if (!Array.isArray(doc?.properties) || window.property === propertyRoles(doc).knowledgeTime ||
       !doc.properties.some(p => p.apiName === window.property && obj(p.dataType)?.base === "timestamp"))
-    return ["请填写当前类型可见的业务时间属性。"];
-  const localPeriod = period && window.lt && timestamp(window.gte) === timestamp(period.gte) && timestamp(until) === timestamp(period.lt);
+    return reject("INVALID_FIELD", "请填写当前类型可见的业务时间属性。");
+  const localPeriod = period && window.lt && start === timestamp(period.gte) && end === timestamp(period.lt);
   if (period && (!localPeriod || (period.field && (period.field.objectType !== window.objectType || period.field.property !== window.property))))
-    return ["请采用本轮范围指引已定位的业务时段和对应的时间字段。"];
+    return reject("WINDOW_MISMATCH", "请采用本轮范围指引已定位的业务时段和对应的时间字段。");
   const anchored = new Set<string>();
   const anchors = new Set<string>();
   for (const call of calls) {
@@ -59,7 +129,7 @@ export function checkWindow(answer: Submission, calls: readonly CallRecord[], ty
     if (localPeriod && args.objectType === window.objectType && ["get_object", "search_objects"].includes(call.tool)) {
       for (const row of call.rows) {
         const actual = timestamp(obj(row.properties)?.[window.property]);
-        if (row.primaryKey != null && actual >= timestamp(window.gte) && actual < timestamp(until)) anchored.add(String(row.primaryKey));
+        if (row.primaryKey != null && actual >= start && actual < end) anchored.add(String(row.primaryKey));
       }
     }
     let conditions: Fields[];
@@ -68,23 +138,49 @@ export function checkWindow(answer: Submission, calls: readonly CallRecord[], ty
       conditions = args.where.filter(c => (!c.type || c.type === args.type) && !c.via?.length);
     else continue;
     const same = conditions.filter(c => c.property === window.property);
-    if (!same.some(c => c.op === "gte" && timestamp(c.value) === timestamp(window.gte)) ||
-        !same.some(c => c.op === (window.lt !== undefined ? "lt" : "lte") && timestamp(c.value) === timestamp(until))) continue;
+    if (!same.some(c => c.op === "gte" && timestamp(c.value) === start) ||
+        !same.some(c => c.op === (window.lt !== undefined ? "lt" : "lte") && timestamp(c.value) === end)) continue;
     anchors.add(call.id);
     for (const row of call.rows) if (row.primaryKey != null) anchored.add(String(row.primaryKey));
   }
-  let linked = false;
+  let linked = false, functionAnchor = false;
+  let known: ReturnType<typeof outsideReads> | undefined;
   for (const source of answer.sources) {
     const call = calls.find(c => c.id === source.call);
     if (!call) continue;
-    linked ||= anchors.has(call.id);
+    const functionBound = allowFunctionProof && functionMatchesWindow(call, window, period, calendar);
+    functionAnchor ||= functionBound;
+    linked ||= anchors.has(call.id) || functionBound;
     for (const index of source.rows ?? call.rows.map((_, i) => i)) {
       const keys = references(call.rows[index], window.objectType);
-      if (keys.some(key => !anchored.has(key))) return [`${call.id}/${index} 引用了所声明时段之外的对象。`];
+      const unanchored = keys.filter(key => !anchored.has(key));
+      if (unanchored.length) {
+        known ??= outsideReads(calls, window, start, end, window.lte !== undefined);
+        const outside = known.row(call, call.rows[index]) || unanchored.some(known.key);
+        if (outside || !functionBound)
+          return reject(outside ? "OUTSIDE_WINDOW" : "EVIDENCE_INSUFFICIENT", `${call.id}/${index} 引用了所声明时段之外的对象。`);
+      }
       linked ||= keys.length > 0;
     }
   }
-  return (anchors.size || anchored.size) && linked ? [] : ["请按声明的对象类型、时间属性和起止值查询，并引用命中的对象。范围不明时请提交澄清。"];
+  return (functionAnchor || anchors.size || anchored.size) && linked ? []
+    : reject("EVIDENCE_INSUFFICIENT", "请按声明的对象类型、时间属性和起止值查询，并引用命中的对象。范围不明时请提交澄清。");
+}
+
+export function checkOutsidePeriod(answer: Submission, calls: readonly CallRecord[], period: DayPeriod, report?: ReportVerification) {
+  const field = period.field;
+  if (answer.mode !== "records" || !field) return [];
+  const known = outsideReads(calls, field, timestamp(period.gte), timestamp(period.lt));
+  for (const source of answer.sources) {
+    const call = calls.find(c => c.id === source.call && !c.error && !c.setup);
+    if (!call) continue;
+    for (const index of source.rows ?? call.rows.map((_, i) => i)) {
+      const row = call.rows[index];
+      if (known.row(call, row) || (functionRead(call) && references(row, field.objectType).some(known.key)))
+        return rejectVerification(report, "OUTSIDE_WINDOW", `${call.id}/${index} 引用了所声明时段之外的对象。`, "TIME_CONSTRAINT");
+    }
+  }
+  return [];
 }
 
 export function inferredPeriodWindow(answer: Submission, calls: readonly CallRecord[], types: Map<string, Fields>, period: DayPeriod) {
@@ -108,6 +204,7 @@ export function inferredPeriodWindow(answer: Submission, calls: readonly CallRec
   }
   for (const field of fields.values()) {
     const window = { ...field, gte: period.gte, lt: period.lt };
-    if (answer.mode === "records" && !checkWindow({ ...answer, window }, calls, types, period).length) return window;
+    // A newly recognized function receipt must not add a window to an answer that omitted one.
+    if (answer.mode === "records" && !checkWindow({ ...answer, window }, calls, types, period, undefined, undefined, false).length) return window;
   }
 }

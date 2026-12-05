@@ -2,6 +2,7 @@ import { normalizeEndOfDay } from "./tool-time.ts";
 import type { DayPeriod } from "./day-period.ts";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { earlierToolResults, type openOntology } from "./ontology.ts";
+import { ToolRejection } from "./rejections.ts";
 
 type Fields = Record<string, unknown>;
 type Session = Awaited<ReturnType<typeof openOntology>>;
@@ -30,15 +31,15 @@ export function directionIndex(links: Fields[]) {
 
 function route(edges: Map<string, Edge[]>, from: string, to: string, via?: string[]) {
   if (via?.length) {
-    if (via.length > 2) throw new Error("单次查询支持两跳，更远请先读取中间对象，再用它的主键继续。");
+    if (via.length > 2) throw new ToolRejection("INVALID_RELATION_PATH", "单次查询支持两跳，更远请先读取中间对象，再用它的主键继续。");
     const path: Edge[] = [];
     for (const side of via) {
       const type = path.at(-1)?.to ?? from;
       const edge = edges.get(type)?.find(e => e.side === side);
-      if (!edge) throw new Error(`${type} 可选的出边：${JSON.stringify(edges.get(type) ?? [])}`);
+      if (!edge) throw new ToolRejection("INVALID_RELATION_PATH", `${type} 可选的出边：${JSON.stringify(edges.get(type) ?? [])}`);
       path.push(edge);
     }
-    if (path.at(-1)?.to !== to) throw new Error(`所选关系未到达 ${to}。`);
+    if (path.at(-1)?.to !== to) throw new ToolRejection("INVALID_RELATION_PATH", `所选关系未到达 ${to}。`);
     return path;
   }
   if (from === to) return [];
@@ -46,8 +47,9 @@ function route(edges: Map<string, Edge[]>, from: string, to: string, via?: strin
   const direct = first.filter(e => e.to === to).map(e => [e]);
   const paths = direct.length ? direct : first.flatMap(e => (edges.get(e.to) ?? []).filter(f => f.to === to).map(f => [e, f]));
   if (paths.length === 1) return paths[0];
-  if (paths.length) throw new Error(`存在多个关系角色。按业务含义在 via 填从 ${from} 出发的方向名：${JSON.stringify(paths.map(p => p.map(e => [e.side, e.role])))}`);
-  throw new Error(`${from} 到 ${to} 两跳内没有可见路径，请先查中间对象。可选出边 ${JSON.stringify(first)}`);
+  if (paths.length) throw new ToolRejection("INVALID_RELATION_PATH",
+    `存在多个关系角色。按业务含义在 via 填从 ${from} 出发的方向名：${JSON.stringify(paths.map(p => p.map(e => [e.side, e.role])))}`);
+  throw new ToolRejection("INVALID_RELATION_PATH", `${from} 到 ${to} 两跳内没有可见路径，请先查中间对象。可选出边 ${JSON.stringify(first)}`);
 }
 
 function valueFor(raw: unknown, base: unknown): unknown {
@@ -59,32 +61,32 @@ function valueFor(raw: unknown, base: unknown): unknown {
       base === "integer" && Number.isSafeInteger(raw) || base === "double" && typeof raw === "number" && Number.isFinite(raw) ||
       base === "date" && typeof raw === "string" && /^\d{4}-\d\d-\d\d$/.test(raw) && Number.isFinite(Date.parse(raw)) &&
       new Date(raw).toISOString().slice(0, 10) === raw) return raw;
-  throw new Error(`值与属性类型 ${base} 不符。`);
+  throw new ToolRejection("INVALID_FILTER", `值与属性类型 ${base} 不符。`);
 }
 function leaf(p: Fields | undefined, condition: Condition) {
   const dt = dict(p?.dataType);
-  if (!dt) throw new Error(`当前类型没有可见字段 ${condition.property}。`);
+  if (!dt) throw new ToolRejection("INVALID_FIELD", `当前类型没有可见字段 ${condition.property}。`);
   const op = condition.op ?? "eq", raw = condition.value;
   const allowed = dt.array ? ["eq", "ne", "contains", "isNull"] : dt.base === "boolean" ? ["eq", "ne", "in", "isNull"]
     : dt.base === "string" ? operators : operators.filter(x => x !== "contains" && x !== "startsWith");
-  if (!allowed.includes(op)) throw new Error(`${p!.apiName} 可用的操作：${allowed.join(", ")}`);
+  if (!allowed.includes(op)) throw new ToolRejection("INVALID_FILTER", `${p!.apiName} 可用的操作：${allowed.join(", ")}`);
   let value: unknown;
   if (op === "isNull") value = valueFor(raw, "boolean");
   else if (op === "in" || (dt.array && op !== "contains" && raw !== null)) {
-    if (!Array.isArray(raw) || raw.length > 200 || raw.includes(null)) throw new Error("该操作需要最多 200 项的同型数组。");
+    if (!Array.isArray(raw) || raw.length > 200 || raw.includes(null)) throw new ToolRejection("INVALID_FILTER", "该操作需要最多 200 项的同型数组。");
     value = raw.map(v => valueFor(v, dt.base));
   } else value = valueFor(raw, dt.base);
-  if (value === null && ["isNull", "contains", "startsWith"].includes(op)) throw new Error("此条件需要非空值。");
+  if (value === null && ["isNull", "contains", "startsWith"].includes(op)) throw new ToolRejection("INVALID_FILTER", "此条件需要非空值。");
   return { property: condition.property, op, value };
 }
 
 const branch = (type: string): Branch => ({ type, predicates: [], children: new Map() });
 export function planFilter(types: Map<string, Fields>, edges: Map<string, Edge[]>, start: string, conditions: Condition[]) {
-  if (!types.has(start)) throw new Error("目标类型不在当前消费目录中。");
+  if (!types.has(start)) throw new ToolRejection("INVALID_OBJECT_TYPE", "目标类型不在当前消费目录中。");
   const root = branch(start);
   for (const term of conditions) {
     const target = term.type ?? start, doc = types.get(target);
-    if (!doc) throw new Error(`目录中没有对象类型 ${target}。`);
+    if (!doc) throw new ToolRejection("INVALID_OBJECT_TYPE", `目录中没有对象类型 ${target}。`);
     let b = root;
     for (const { side, to } of route(edges, start, target, term.via)) {
       if (!b.children.has(side)) b.children.set(side, branch(to));
@@ -116,9 +118,9 @@ async function fitFilter(session: Session, types: Map<string, Fields>, edges: Ma
     if (!related || depth(part) + Number(parts.length > 1) <= 5) { result.push(part); continue; }
     const target = edges.get(type)?.find(e => e.side === related.side)?.to;
     const pk = target && types.get(target)?.primaryKey;
-    if (!target || typeof pk !== "string") throw new Error("中间关系的目标或主键不在目录中。");
+    if (!target || typeof pk !== "string") throw new ToolRejection("INVALID_RELATION_PATH", "中间关系的目标或主键不在目录中。");
     const page = await session.lookup("search_objects", { objectType: target, query: { filter: related.filter, select: [pk], pageSize: 200 } }, signal, "preparation");
-    if (page.nextCursor || page.total > 200) throw new Error("中间对象超过 200 个，请缩小条件或分别查询。");
+    if (page.nextCursor || page.total > 200) throw new ToolRejection("QUERY_SCOPE_TOO_LARGE", "中间对象超过 200 个，请缩小条件或分别查询。");
     result.push({ related: { ...related, filter: { property: pk, op: "in", value: page.entry.rows.map(row => row.primaryKey) } } });
   }
   return result.length === 1 ? result[0] : { all: result };
@@ -152,7 +154,7 @@ export function createQueryTool(session: Session, onUnique: (type: string, row: 
         edges = directionIndex(links);
       }
       const doc = types.get(args.type);
-      if (args.select?.some(p => !doc || !fields(doc).has(p))) throw new Error("投影字段须来自目标类型。");
+      if (args.select?.some(p => !doc || !fields(doc).has(p))) throw new ToolRejection("INVALID_FIELD", "投影字段须来自目标类型。");
       const index = edges ?? new Map<string, Edge[]>();
       const where = [...args.where];
       if (period?.field?.objectType === args.type) {

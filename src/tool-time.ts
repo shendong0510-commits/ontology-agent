@@ -1,3 +1,5 @@
+import { ToolRejection } from "./rejections.ts";
+
 type Schema = Record<string, unknown>;
 const object = (v: unknown): v is Schema => v !== null && typeof v === "object" && !Array.isArray(v);
 
@@ -6,10 +8,10 @@ export const dayEndPattern = /^(\d{4}-\d{2}-\d{2})T24:00:00(?:\.0+)?(Z|[+-](?:[0
 export function normalizeEndOfDay(value: string): string {
   if (!/^[0-9]{4}-[0-9]{2}-[0-9]{2}T24:/i.test(value)) return value;
   const parts = dayEndPattern.exec(value);
-  if (!parts) throw new Error("日终须为带时区的 24:00:00，分、秒和小数部分均须为零。");
+  if (!parts) throw new ToolRejection("INVALID_TIME_ARGUMENT", "日终须为带时区的 24:00:00，分、秒和小数部分均须为零。");
   const day = new Date(parts[1] + "T00:00:00Z");
   if (!Number.isFinite(day.getTime()) || day.toISOString().slice(0, 10) !== parts[1])
-    throw new Error("日终时间需要有效的日历日期。");
+    throw new ToolRejection("INVALID_TIME_ARGUMENT", "日终时间需要有效的日历日期。");
   // Advance the local calendar day and retain the supplied offset.
   day.setUTCDate(day.getUTCDate() + 1);
   return day.toISOString().split("T")[0] + "T00:00:00" + parts[2];

@@ -6,6 +6,7 @@ import { AlwaysOnSampler, BasicTracerProvider, BatchSpanProcessor, InMemorySpanE
   type ReadableSpan, type SpanProcessor } from "@opentelemetry/sdk-trace-base";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import type { CallRecord } from "./ontology.ts";
+import type { ToolReason, VerificationReason } from "./rejections.ts";
 import { traceScope } from "./tracing.ts";
 
 const schemaUrl = "https://opentelemetry.io/schemas/1.40.0";
@@ -31,6 +32,7 @@ export class TurnSpans {
   readonly tools = new Map<string, Span>();
   private model?: Span;
   private submissionChecked = new Set<string>();
+  private preparingTools = new WeakMap<object, string>();
   readonly tracer: Tracer;
   readonly root: Span;
   readonly receipt: string;
@@ -62,24 +64,29 @@ export class TurnSpans {
     this.model = undefined;
   }
 
-  startTool(id: string, name: string) {
+  startTool(id: string, name: string, args: unknown) {
+    if (args !== null && typeof args === "object") this.preparingTools.set(args, id);
     this.tools.set(id, this.tracer.startSpan("execute_tool " + name, { kind: SpanKind.INTERNAL,
       attributes: { "gen_ai.operation.name": "execute_tool", "gen_ai.tool.name": name,
         "gen_ai.tool.call.id": identifier(id) } }, trace.setSpan(ROOT_CONTEXT, this.root)));
   }
 
-  verify(id: string, errors: string[]) {
+  rejectTool(id: string, reason: ToolReason) {
+    this.tools.get(id)?.setAttribute("ontology.tool.reasonCode", reason);
+  }
+
+  rejectToolPreparation(args: unknown, reason: ToolReason) {
+    const id = args !== null && typeof args === "object" ? this.preparingTools.get(args) : undefined;
+    if (id !== undefined) this.rejectTool(id, reason);
+  }
+
+  verify(id: string, rejected: boolean, reasonCodes: VerificationReason[]) {
     const span = this.tools.get(id);
     if (!span) return;
     this.submissionChecked.add(id);
-    span.setAttribute("ontology.verification.result", errors.length ? "rejected" : "accepted");
-    if (!errors.length) span.setAttribute("ontology.verification.reasonCodes", []);
-    if (errors.length) {
-      const reasons = errors.map(e => /时段|时点|窗口|时间/.test(e) ? "TIME_CONSTRAINT"
-        : /对象|主键|候选/.test(e) ? "OBJECT_MISMATCH"
-        : /凭证|回执|证据|所引|引用/.test(e) ? "EVIDENCE_MISMATCH" : "VERIFICATION_FAILED");
-      span.setAttribute("ontology.verification.reasonCodes", [...new Set(reasons)]);
-    }
+    span.setAttribute("ontology.verification.result", rejected ? "rejected" : "accepted");
+    if (!rejected) span.setAttribute("ontology.verification.reasonCodes", []);
+    else span.setAttribute("ontology.verification.reasonCodes", reasonCodes.length ? reasonCodes : ["VERIFICATION_FAILED"]);
   }
 
   endTool(id: string, name: string, error: boolean, call?: CallRecord) {
@@ -93,6 +100,7 @@ export class TurnSpans {
       if (typeof version === "number") span.setAttribute("ontology.ontologyVersion", version);
     }
     if (error) {
+      if (call?.reasonCode) this.rejectTool(id, call.reasonCode);
       const code = /^([A-Z][A-Z0-9_]{0,63})(?:：|$)/u.exec(call?.error ?? "")?.[1];
       failed(span, code ?? (name === "submit_answer" ? "VERIFICATION_FAILED" : "TOOL_FAILED"));
       if (name === "submit_answer" && !this.submissionChecked.has(id)) {

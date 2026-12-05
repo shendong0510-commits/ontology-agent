@@ -1,6 +1,7 @@
 import type { CallRecord, openOntology } from "./ontology.ts";
 import { propertyRoles } from "./roles.ts";
 import { entityReference, type Entity, type Submission } from "./receipts.ts";
+import { rejectVerification, ToolRejection, type ReportVerification } from "./rejections.ts";
 
 type Fields = Record<string, unknown>;
 type Session = Pick<Awaited<ReturnType<typeof openOntology>>, "lookup">;
@@ -45,7 +46,8 @@ export function resolveType(types: Map<string, Fields>, requested: string) {
   if (direct) return direct;
   const name = normalized(requested);
   const matches = [...types.values()].filter(type => labelsOf(type).some(label => normalized(label) === name));
-  if (matches.length > 1) throw new Error(`多个可见对象类型使用这个名称，请核对角色后指定 API 名：${matches.map(t => t.apiName).join("、")}`);
+  if (matches.length > 1) throw new ToolRejection("INVALID_OBJECT_TYPE",
+    `多个可见对象类型使用这个名称，请核对角色后指定 API 名：${matches.map(t => t.apiName).join("、")}`);
   return matches[0];
 }
 
@@ -104,12 +106,12 @@ export async function resolveMention(session: Session, doc: Fields, term: string
 export async function verifyPrimaryKey(session: Session, doc: Fields, key: string, signal?: AbortSignal) {
   const type = String(doc.apiName);
   const property = doc.primaryKey;
-  if (typeof property !== "string") throw new Error(`当前本体目录未提供 ${type} 的主键字段。`);
+  if (typeof property !== "string") throw new ToolRejection("INVALID_FIELD", `当前本体目录未提供 ${type} 的主键字段。`);
   const properties: Fields[] = Array.isArray(doc.properties) ? doc.properties : [];
   const field = properties.find(p => p.apiName === property);
   const primaryKey = obj(field?.dataType)?.base === "integer" ? Number(key) : key;
   if (typeof primaryKey === "number" && (!Number.isSafeInteger(primaryKey) || String(primaryKey) !== key))
-    throw new Error(`${type} 的主键须为整数的完整十进制表示。`);
+    throw new ToolRejection("PRIMARY_KEY_INVALID", `${type} 的主键须为整数的完整十进制表示。`);
   // Use the resolver's scoped, time-bound lookup. Restrict it to the exact key so
   // a matching title or a truncated set of similar codes cannot prove identity.
   const { entry } = await session.lookup("find_objects", {
@@ -117,14 +119,14 @@ export async function verifyPrimaryKey(session: Session, doc: Fields, key: strin
   }, signal);
   const subject = `${type} 主键 ${key} [${entry.id}]`;
   if (entry.rows.length > 1 || (entry.total ?? 0) > 1)
-    throw new Error(`${subject} 查到多条记录，无法确认唯一对象。`);
+    throw new ToolRejection("PRIMARY_KEY_NOT_UNIQUE", `${subject} 查到多条记录，无法确认唯一对象。`);
   if (!entry.exhaustive || entry.truncated || entry.nextCursor || (entry.total !== undefined && entry.total !== entry.rows.length))
-    throw new Error(`${subject} 的核对结果不完整，无法确认唯一对象。`);
+    throw new ToolRejection("PRIMARY_KEY_CHECK_INCOMPLETE", `${subject} 的核对结果不完整，无法确认唯一对象。`);
   const row = entry.rows[0];
   const entity = row && entityReference(row);
   if (entity?.type !== type || row.primaryKey !== primaryKey || row.match !== "exact" || row.matchedProperty !== property) {
     if (!row) entry.primaryKeyCheck = "missing";
-    throw new Error(`${subject} 在本轮时点和消费范围内查不到完全匹配的主键。`);
+    throw new ToolRejection("PRIMARY_KEY_NOT_FOUND", `${subject} 在本轮时点和消费范围内查不到完全匹配的主键。`);
   }
   entry.primaryKeyCheck = "exact";
   return { entity, call: entry.id };
@@ -184,7 +186,8 @@ export function identifierEvidence(calls: readonly CallRecord[], types: Map<stri
   return { missing: [...missing].filter(([id]) => !matched.has(id)).map(([, ids]) => ids), objects };
 }
 
-export function checkRequestedIds(answer: Submission, calls: readonly CallRecord[], types: Map<string, Fields>, question: string) {
+export function checkRequestedIds(answer: Submission, calls: readonly CallRecord[], types: Map<string, Fields>, question: string,
+  report?: ReportVerification) {
   if (answer.mode !== "records") return [];
   const cited = new Set(answer.sources.map(source => source.call));
   const { missing: missedCalls, objects } = identifierEvidence(calls, types, question);
@@ -198,6 +201,7 @@ export function checkRequestedIds(answer: Submission, calls: readonly CallRecord
     });
   });
   if (missedCalls.some(ids => !ids.some(id => cited.has(id))) || unrelated)
-    return [`指定编号未命中。用原编号核对其他已发布的业务编号字段，或引用空查询 ${missedCalls.map(ids => ids[0]).join("、")}。其他编号的记录不能证明该对象的事实。`];
+    return rejectVerification(report, "PRIMARY_KEY_NOT_FOUND",
+      `指定编号未命中。用原编号核对其他已发布的业务编号字段，或引用空查询 ${missedCalls.map(ids => ids[0]).join("、")}。其他编号的记录不能证明该对象的事实。`, "OBJECT_MISMATCH");
   return [];
 }

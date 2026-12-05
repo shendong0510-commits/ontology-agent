@@ -96,7 +96,7 @@ async function runTurnOnce(question: string, input: Options, memory?: WorkingMem
       calls: session.calls,
       thinkingLevel: effort,
       stopRequested: session.failure,
-      ...turnVerification(session, turn, resolution, tz, input.web, period),
+      ...turnVerification(session, turn, resolution, tz, input.web, period, calendar),
       renderer: (answer) => {
         const mentions = [...resolution.mentions.values()];
         const draft = answer as unknown as WebSubmission;

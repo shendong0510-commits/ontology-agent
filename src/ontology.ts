@@ -4,6 +4,8 @@ import { traceFetch, traceScope, withCallId } from "./tracing.ts";
 import { groupDigest } from "./aggregate-receipts.ts";
 import { quantityUnits } from "./field-display.ts";
 import { isRowSources, rolesOf, voucherFields, type SourceRecord } from "./roles.ts";
+import { dedicatedFunctionParameters, genericFunctionParameters, type FunctionParameters } from "./function-signature.ts";
+import { ToolRejection, type ToolReason } from "./rejections.ts";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import {
   McpClient, McpError, McpHttpError, McpTimeoutError, StreamableHttpTransport,
@@ -29,6 +31,7 @@ export interface CallRecord {
   rowSources?: SourceRecord[][];
   readContext?: Fields;
   implementation?: Fields;
+  functionParameters?: FunctionParameters;
   requestId?: string;
   aggregate?: { groupBy: Fields[]; metrics: Fields[]; digest: string };
   total?: number;
@@ -36,6 +39,7 @@ export interface CallRecord {
   exhaustive?: boolean;
   nextCursor?: string;
   error?: string;
+  reasonCode?: ToolReason;
   setup?: "catalog" | "scope";
   primaryKeyCheck?: "exact" | "missing";
 }
@@ -164,6 +168,7 @@ export async function openOntology(allowedTools: readonly string[] | "discover",
   const client = new McpClient({ name: "ontology-agent", version: "0.1.0", requestTimeoutMs: 15_000 });
   const calls: CallRecord[] = [];
   let infrastructureFailure: string | undefined;
+  let infrastructureReason: ToolReason | undefined;
   let baseline: Fields | undefined;
   const dynamic = allowedTools === "discover";
   let roles = rolesOf([]);
@@ -195,7 +200,10 @@ export async function openOntology(allowedTools: readonly string[] | "discover",
           const field = roles.get(String(row.objectType ?? args.objectType))?.knowledgeTime;
           const ingested = field && record(row.properties)?.[field];
           return typeof ingested === "string" && Date.parse(ingested) > Date.parse(asOf);
-        })) infrastructureFailure = error = lateRecordFailure;
+        })) {
+          infrastructureReason = entry.reasonCode = "AS_OF_MISMATCH";
+          infrastructureFailure = error = lateRecordFailure;
+        }
         else if (rows && !JSON.stringify(envelope).includes(token)) {
           entry.rows = name === "find_objects" ? rows.map(row => ({ ...row, objectType: args.objectType })) : rows;
         }
@@ -226,6 +234,7 @@ export async function openOntology(allowedTools: readonly string[] | "discover",
     if (nextCursor) entry.nextCursor = nextCursor;
     if (dynamic && baseline && context && ["profileId", "ontologyVersion", "scopeFingerprint"].some(
       key => baseline![key] !== undefined && context[key] !== undefined && baseline![key] !== context[key])) {
+      infrastructureReason = entry.reasonCode = "READ_CONTEXT_CHANGED";
       infrastructureFailure = error = "本体版本或消费范围已改变，请重新查询。";
       entry.rows = [];
     }
@@ -252,13 +261,17 @@ export async function openOntology(allowedTools: readonly string[] | "discover",
   type Read = Awaited<ReturnType<typeof request>>;
   type Attempt = { id: string; count: number; pending: Promise<Read>; response?: Read };
   const attempts = new Map<string, Attempt>();
-  const call = async (name: string, args: Fields, signal?: AbortSignal, reuse = false, purpose?: "preparation") => {
+  const call = async (name: string, args: Fields, signal?: AbortSignal, reuse = false, purpose?: "preparation",
+    functionParameters?: FunctionParameters) => {
     const slot = !purpose && receiptSlot.getStore();
     if (slot) {
       await slot.previous;
       slot.release(); // The ledger entry is allocated synchronously below before the next tool resumes.
     }
-    if (infrastructureFailure) throw new Error(infrastructureFailure);
+    if (infrastructureFailure) {
+      if (infrastructureReason) throw new ToolRejection(infrastructureReason, infrastructureFailure);
+      throw new Error(infrastructureFailure);
+    }
     signal?.throwIfAborted();
     if (asOf && timedReads.has(name)) args = { ...args, knownAt: asOf };
     const query = name === "search_objects" ? record(args.query) : undefined;
@@ -272,20 +285,21 @@ export async function openOntology(allowedTools: readonly string[] | "discover",
       if (select.length <= 200) args = { ...args, query: { ...query, select } };
     }
     const key = canonical([name, args]);
-    if (key.includes(token)) throw new Error("工具参数含凭证，请改用业务字段。");
+    if (key.includes(token)) throw new ToolRejection("CREDENTIAL_IN_ARGUMENTS", "工具参数含凭证，请改用业务字段。");
     const previous = attempts.get(key);
     if (previous) {
       const { id, response, count } = previous;
       if (!response) {
         if (reuse) return previous.pending;
-        throw new Error(`调用 ${id} 尚未返回。`);
+        throw new ToolRejection("CALL_PENDING", `调用 ${id} 尚未返回。`);
       }
       if (!response.error && reuse) return response;
-      if (!response.error) throw new Error(`重复调用已拦截，请查看 ${id} 的结果。`);
-      if (!response.retryable) throw new Error(`调用 ${id} 失败，原参数不可重试。请按报错修正：${response.error}`);
-      if (count >= 2) throw new Error("同一工具和参数已尝试两次。");
+      if (!response.error) throw new ToolRejection("DUPLICATE_CALL", `重复调用已拦截，请查看 ${id} 的结果。`);
+      if (!response.retryable) throw new ToolRejection("CALL_NOT_RETRYABLE", `调用 ${id} 失败，原参数不可重试。请按报错修正：${response.error}`);
+      if (count >= 2) throw new ToolRejection("CALL_RETRY_LIMIT", "同一工具和参数已尝试两次。");
     }
-    const entry: CallRecord = { id: `c${calls.length + 1}`, tool: name, arguments: args, rows: [] };
+    const entry: CallRecord = { id: `c${calls.length + 1}`, tool: name, arguments: args, rows: [],
+      ...(functionParameters && { functionParameters }) };
     calls.push(entry);
     const attempt: Attempt = { id: entry.id, count: (previous?.count ?? 0) + 1, pending: request(entry, signal) };
     attempts.set(key, attempt);
@@ -363,6 +377,7 @@ export async function openOntology(allowedTools: readonly string[] | "discover",
       if (fullReceipt) delete agentProperties.columns;
       const grouped = record(record(properties?.parameters)?.properties)?.asOf !== undefined;
       const hasTime = name.startsWith("fn_") && (grouped || properties?.asOf !== undefined);
+      const parameters = name.startsWith("fn_") ? dedicatedFunctionParameters(inputSchema) : undefined;
       return {
         name, label: title ?? name,
         description: description ?? title ?? name,
@@ -375,24 +390,32 @@ export async function openOntology(allowedTools: readonly string[] | "discover",
           const withTime = { ...inputs, asOf: inputs.asOf ?? asOf };
           return grouped ? { ...args, parameters: withTime } : withTime;
         },
-        async execute(_id, input, signal) { return (await call(name, input as Fields, signal)).result; },
+        async execute(_id, input, signal) {
+          const args = input as Fields;
+          const prepared = name === "run_function" ? await prepareGenericFunction(args, signal) : { args, parameters };
+          return (await call(name, prepared.args, signal, false, undefined, prepared.parameters)).result;
+        },
       };
     });
     async function lookup(name: LookupName, args: Fields, signal?: AbortSignal, purpose?: "preparation") {
       readable(name);
       const result = await call(name, args, signal, true, purpose);
-      if (result.error) throw new Error(result.error);
+      if (result.error) {
+        if (result.entry.reasonCode) throw new ToolRejection(result.entry.reasonCode, result.error);
+        throw new Error(result.error);
+      }
       const keys = ["profileId", "ontologyVersion", ...(name === "describe_ontology" ? [] : ["scopeFingerprint"])];
       if (readContext && keys.some(key => readContext[key] !== result.readContext?.[key])) {
+        infrastructureReason = "READ_CONTEXT_CHANGED";
         infrastructureFailure = "定位期间档案版本或权限发生变化，请重新查询。";
-        throw new Error(infrastructureFailure);
+        throw new ToolRejection(infrastructureReason, infrastructureFailure);
       }
       return result;
     }
     // Optional hints never enter the evidence ledger or the normal read retry cache.
-    const hintPage = async (name: "describe_ontology" | "find_objects", args: Fields, signal: AbortSignal): Promise<Fields[]> => {
+    const readHintPage = async (name: LookupName, args: Fields, signal?: AbortSignal) => {
       readable(name);
-      if (JSON.stringify(args).includes(token)) return [];
+      if (JSON.stringify(args).includes(token)) return;
       const input = name === "find_objects" && asOf ? { ...args, knownAt: asOf } : args;
       const reply = await client.callTool(name, input, { signal });
       const envelope = record(reply.structuredContent), data = record(envelope?.data);
@@ -400,10 +423,48 @@ export async function openOntology(allowedTools: readonly string[] | "discover",
       if (reply.isError || !data || !context || context.profileId !== readContext?.profileId ||
           context.ontologyVersion !== readContext?.ontologyVersion ||
           ((name === "find_objects" || context.scopeFingerprint != null) && context.scopeFingerprint !== readContext?.scopeFingerprint) ||
-          JSON.stringify(data).includes(token)) return [];
-      return rowsOf(name, data) ?? [];
+          JSON.stringify(data).includes(token)) return;
+      return { rows: rowsOf(name, data) ?? [], nextCursor: typeof data.nextCursor === "string" ? data.nextCursor : undefined };
     };
-    return { tools, calls, asOf, lookup, hintPage, redact, catalog, guidance, definitions, readContext,
+    const hintPage = async (name: "describe_ontology" | "find_objects", args: Fields, signal: AbortSignal) =>
+      (await readHintPage(name, args, signal))?.rows ?? [];
+
+    const functionDefinitions = new Map<string, Promise<Fields | undefined>>();
+    async function findFunction(name: string, signal?: AbortSignal) {
+      const cursors = new Set<string>();
+      let cursor: string | undefined;
+      do {
+        const page = await readHintPage("describe_ontology", { kind: "functionSignature", q: name, pageSize: 100,
+          ...(cursor && { cursor }) }, signal);
+        const match = page?.rows.find(row => row.kind === "functionSignature" && row.apiName === name);
+        if (match) return match;
+        cursor = page?.nextCursor;
+        if (cursor && cursors.has(cursor)) return;
+        if (cursor) cursors.add(cursor);
+      } while (cursor);
+    }
+
+    async function prepareGenericFunction(args: Fields, signal?: AbortSignal) {
+      const { apiName, implementationVersion } = args;
+      if (typeof apiName !== "string" || !apiName || typeof implementationVersion !== "string") return { args };
+      let pending = functionDefinitions.get(apiName);
+      if (!pending) {
+        // Keep the contract lookup in the same read scope, outside the business receipt order.
+        pending = findFunction(apiName, signal).catch(() => undefined);
+        functionDefinitions.set(apiName, pending);
+      }
+      const definition = await pending;
+      if (!definition && functionDefinitions.get(apiName) === pending) functionDefinitions.delete(apiName);
+      signal?.throwIfAborted();
+      const parameters = definition && genericFunctionParameters(definition, implementationVersion);
+      const time = parameters?.fields.asOf;
+      if (time?.base !== "timestamp" || time.array || !asOf) return { args, parameters };
+      const values = record(args.parameters) ?? {};
+      const point = values.asOf ?? asOf;
+      return { args: { ...args, parameters: { ...values, asOf: typeof point === "string" ? normalizeEndOfDay(point) : point } }, parameters };
+    }
+
+    return { tools, calls, asOf, lookup, hintPage, prepareGenericFunction, redact, catalog, guidance, definitions, readContext,
       failure: () => infrastructureFailure, profile, close: () => client.close() };
   } catch (error) {
     await client.close();

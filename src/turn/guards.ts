@@ -1,6 +1,8 @@
 import type { AgentTool } from "@earendil-works/pi-agent-core";
+import { dedicatedFunctionParameters, functionValues } from "../function-signature.ts";
 import { earlierToolResults, type openOntology } from "../ontology.ts";
 import { entityReference, functionResultLabels } from "../receipts.ts";
+import { ToolRejection } from "../rejections.ts";
 import type { createResolver } from "./resolver.ts";
 
 export type Fields = Record<string, unknown>;
@@ -23,24 +25,18 @@ export function guardTools(session: Session, web: boolean | undefined,
     }
     const generic = tool.name === "run_function";
     if (!generic && !tool.name.startsWith("fn_")) return tool;
-    const schema = rec(rec(tool.parameters)?.properties) ?? {};
-    const grouped = rec(rec(schema.parameters)?.properties);
-    const props = grouped ?? schema;
-    const refs = Object.entries(props).flatMap(([k, v]) => {
-      const field = rec(v);
-      const options = Array.isArray(field?.anyOf) ? field.anyOf : [field];
-      const match = options
-        .map((entry) => rec(rec(entry)?.items) ?? rec(entry))
-        .map((entry) => String(entry?.description ?? "").match(/^([A-Z][A-Za-z0-9]*) 主键/))
-        .find(Boolean);
-      return match ? [{ field: k, type: match[1] }] : [];
-    });
+    const parameters = dedicatedFunctionParameters(rec(tool.parameters) ?? {});
+    const refs = Object.entries(parameters.fields).flatMap(([field, param]) =>
+      param.base === "objectRef" ? [{ field, type: param.objectType }] : []);
     return {
       ...tool,
       async execute(id, args, signal, onUpdate) {
-        const values = generic || grouped ? (rec((args as Fields).parameters) ?? {}) : (args as Fields);
+        const input = args as Fields;
+        const prepared = generic && web && typeof rec(input.parameters)?.asOf === "string"
+          ? (await session.prepareGenericFunction(input, signal)).args : input;
+        const values = generic ? rec(prepared.parameters) ?? {} : functionValues(prepared, parameters);
         if (web && typeof values.asOf === "string" && Date.parse(values.asOf) !== Date.parse(session.asOf))
-          throw new Error("请按页面选定的业务时点查询。");
+          throw new ToolRejection("AS_OF_MISMATCH", "请按页面选定的业务时点查询。");
         // The generic function tool supplies typed references rather than bare keys.
         const keys = generic ? Object.values(values).flatMap(value => entityReference(rec(value) ?? {}) ?? [])
           : refs.flatMap(({ field, type }) => {
@@ -52,10 +48,10 @@ export function guardTools(session: Session, web: boolean | undefined,
         if (keys.some(({ type, key }) => !resolved.has(type + "/" + key))) await earlierToolResults();
         const keyChecks: { type: string; key: string; call: string }[] = [];
         for (const { type, key } of keys) {
-          if (hasPending(type)) throw new Error(`${type} 有待确认的候选对象，请先明确要查询的对象。`);
+          if (hasPending(type)) throw new ToolRejection("CANDIDATES_PENDING", `${type} 有待确认的候选对象，请先明确要查询的对象。`);
           if (!resolved.has(type + "/" + key)) keyChecks.push({ type, key, call: await verifyKey(type, key, signal) });
         }
-        const result = await tool.execute(id, args, signal, onUpdate);
+        const result = await tool.execute(id, prepared, signal, onUpdate);
         const content = [...result.content];
         if (keyChecks.length) content.push({ type: "text", text: JSON.stringify({ keyChecks }) });
         const call = session.calls.find((c) => c.id === rec(result.details)?.call);

@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import type { Span } from "@opentelemetry/api";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import type { TurnSpans } from "./trace-export.ts";
+import { ToolRejection } from "./rejections.ts";
 
 type Scope = { turn: TurnSpans; span: Span; call?: string };
 export const traceScope = new AsyncLocalStorage<Scope>();
@@ -16,9 +17,24 @@ export function withToolSpans(tools: AgentTool[]): AgentTool[] {
   if (!scope) return tools;
   return tools.map(tool => ({
     ...tool,
+    ...(tool.prepareArguments && {
+      prepareArguments(input: unknown) {
+        try { return tool.prepareArguments!(input); }
+        catch (error) {
+          if (error instanceof ToolRejection) scope.turn.rejectToolPreparation(input, error.reasonCode);
+          throw error;
+        }
+      },
+    }),
     execute(id, ...args) {
       const span = scope.turn.tools.get(id) ?? scope.span;
-      return traceScope.run({ turn: scope.turn, span }, () => tool.execute(id, ...args));
+      return traceScope.run({ turn: scope.turn, span }, async () => {
+        try { return await tool.execute(id, ...args); }
+        catch (error) {
+          if (error instanceof ToolRejection) scope.turn.rejectTool(id, error.reasonCode);
+          throw error;
+        }
+      });
     },
   }));
 }

@@ -9,6 +9,11 @@ export default ({ fauxAssistantMessage, fauxToolCall }) => {
     const result = resultOf(ctx, "fn_Calculate") ?? resultOf(ctx, "run_function");
     assert.ok(result);
     const text = result.content[0].text;
+    if (question.startsWith("通用函数错时点")) {
+      assert.equal(result.isError, true);
+      assert.equal(text, "请按页面选定的业务时点查询。");
+      return invoke("submit_answer", { mode: "clarify", reason: "需补充业务条件", sources: [] });
+    }
     const reason = [
       ["查不到", /查不到完全匹配的主键/u],
       ["不唯一", /查到多条记录/u],
@@ -26,6 +31,12 @@ export default ({ fauxAssistantMessage, fauxToolCall }) => {
     }
     assert.equal(result.isError, false);
     const sources = [{ call: JSON.parse(text).call }];
+    if (/^(?:这周|今天)/u.test(question))
+      return invoke("submit_answer", { mode: "records", sources, window: {
+        objectType: "Sample", property: "occurredAt", gte: (question.startsWith("这周") ? "2030-07-01" : "2030-07-03") + "T00:00:00Z",
+        lt: "2030-07-04T00:00:00Z",
+      } });
+    if (question.includes("误查")) return invoke("submit_answer", { mode: "records", sources });
     const check = result.content.find(block => block.text?.startsWith('{"keyChecks":'));
     if (check) {
       const [{ call, key }] = JSON.parse(check.text).keyChecks;
@@ -49,12 +60,27 @@ export default ({ fauxAssistantMessage, fauxToolCall }) => {
       if (question.startsWith("整数主键")) return invoke("run_function", {
         apiName: "Calculate", implementationVersion: "1.0.0", parameters: { focus: { objectType: "Counter", primaryKey: 17 } },
       });
+      if (question.startsWith("通用函数")) return invoke("run_function", {
+        apiName: "Calculate",
+        implementationVersion: question.includes("不需要时点") ? "2.0.0" : "1.0.0",
+        parameters: question.includes("错时点") ? { asOf: "2030-07-01T10:00:00Z" }
+          : question.includes("等价时点") ? { asOf: "2030-07-01T19:00:00+08:00" } : {},
+      });
+      if (/^(?:这周|今天)/u.test(question)) return invoke("fn_Calculate", {
+        focus: "A-1", startDate: question.startsWith("这周") ? "2030-07-01" : "2030-07-03", endDate: "2030-07-03",
+      });
       return calculate("A-1");
     },
     ctx => {
-      if (question.startsWith("已定位")) return calculate(JSON.parse(resultOf(ctx, "resolve_object").content[0].text).candidates[0].key);
+      if (question.startsWith("已定位")) return calculate(question.includes("误查") ? "A-2"
+        : JSON.parse(resultOf(ctx, "resolve_object").content[0].text).candidates[0].key);
       if (question.startsWith("关联字段")) return calculate(JSON.parse(resultOf(ctx, "query_ontology").content[0].text).rows[0].properties.relatedId);
       return submit(ctx);
+    },
+    submit,
+    ctx => {
+      assert.match(resultOf(ctx, "submit_answer").content[0].text, /本题定位到的对象不一致/);
+      return calculate("A-1");
     },
     submit,
   ];

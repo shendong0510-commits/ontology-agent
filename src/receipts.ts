@@ -2,6 +2,7 @@ import { shown } from "./field-display.ts";
 export { shown } from "./field-display.ts";
 import { actionFromReceipt, actionNotice, type ActionReference } from "./action-preview.ts";
 import { groupDigest, groupReceipt } from "./aggregate-receipts.ts";
+import { rejectVerification, type ReportVerification } from "./rejections.ts";
 import type { AnswerWindow } from "./window.ts";
 import type { CallRecord, openOntology } from "./ontology.ts";
 
@@ -50,20 +51,22 @@ export function distinctCount(first: CallRecord, cited: readonly CallRecord[], f
   }
 }
 
-export function checkSources(candidate: unknown, calls: readonly CallRecord[], question = ""): string[] {
+export function checkSources(candidate: unknown, calls: readonly CallRecord[], question = "", report?: ReportVerification): string[] {
   const a = rec(candidate);
   if (!a || !Array.isArray(a.sources) || !["records", "clarify", "conversation"].includes(String(a.mode)))
-    return ["请按结构引用已执行的查询。"];
+    return rejectVerification(report, "INVALID_SOURCE", "请按结构引用已执行的查询。", "EVIDENCE_MISMATCH");
   if (a.mode === "conversation") {
     if (typeof a.act !== "string" || !Object.hasOwn(conversationReplies, a.act) ||
         (a.language !== undefined && a.language !== "zh" && a.language !== "en") ||
         a.sources.length || a.reason !== undefined || (a.highlights !== undefined && !(Array.isArray(a.highlights) && !a.highlights.length)) ||
         calls.some(c => !c.setup && !["describe_ontology", "get_type"].includes(c.tool)))
-      return ["普通对话只提交 act、语言和空 sources。已查询业务记录时请核对证据或澄清。"];
+      return rejectVerification(report, "EVIDENCE_MISMATCH", "普通对话只提交 act、语言和空 sources。已查询业务记录时请核对证据或澄清。");
     return [];
   }
-  if (a.mode === "records" && !a.sources.length) return ["业务结论至少引用一次实际读取。"];
-  if (a.mode === "clarify" && !a.reason) return ["请选择需要澄清的条件。"];
+  if (a.mode === "records" && !a.sources.length)
+    return rejectVerification(report, "EVIDENCE_INSUFFICIENT", "业务结论至少引用一次实际读取。", "EVIDENCE_MISMATCH");
+  if (a.mode === "clarify" && !a.reason)
+    return rejectVerification(report, "INVALID_CLARIFICATION", "请选择需要澄清的条件。", "VERIFICATION_FAILED");
   const seen = new Set<string>();
   const ids = new Set(a.sources.map((s) => rec(s)?.call));
   const cited = calls.filter((call) => ids.has(call.id));
@@ -75,17 +78,18 @@ export function checkSources(candidate: unknown, calls: readonly CallRecord[], q
     const s = rec(source);
     const call = calls.find((c) => c.id === s?.call);
     if (!call?.readContext || !call.requestId || call.error || seen.has(call.id))
-      return ["请在每项的 call 填入本轮成功查询的编号，例如 c4。相同编号只填一次，程序会展示该查询的各行。"];
-    if (call.aggregate && groupDigest(call.rows) !== call.aggregate.digest) return ["聚合组与本轮原始回执不一致，请重新查询。"];
+      return rejectVerification(report, "INVALID_SOURCE", "请在每项的 call 填入本轮成功查询的编号，例如 c4。相同编号只填一次，程序会展示该查询的各行。", "VERIFICATION_FAILED");
+    if (call.aggregate && groupDigest(call.rows) !== call.aggregate.digest)
+      return rejectVerification(report, "EVIDENCE_MISMATCH", "聚合组与本轮原始回执不一致，请重新查询。");
     if ((call.setup || ["describe_ontology", "get_type"].includes(call.tool)) && a.mode === "records")
-      return ["目录或连接检查不能作为业务记录交卷。"];
+      return rejectVerification(report, "INVALID_SOURCE", "目录或连接检查不能作为业务记录交卷。", "VERIFICATION_FAILED");
     if (call.tool === "find_objects" && !call.primaryKeyCheck && a.mode === "records")
-      return ["对象候选只用于定位和澄清。请按已确认的主键重新读取业务事实。"];
+      return rejectVerification(report, "CANDIDATES_PENDING", "对象候选只用于定位和澄清。请按已确认的主键重新读取业务事实。", "OBJECT_MISMATCH");
     const indices = s?.rows;
     if (indices !== undefined && (!Array.isArray(indices) || !indices.length ||
       new Set(indices).size !== indices.length || indices.some(i => !Number.isInteger(i) || i < 0 || i >= call.rows.length) ||
       call.nextCursor || cursor(call) || s?.countDistinct !== undefined))
-      return ["rows 只用于完整单页的明细，填写不同的有效零基行号。跨页或统计整组时请引用完整结果。"];
+      return rejectVerification(report, "INVALID_SOURCE", "rows 只用于完整单页的明细，填写不同的有效零基行号。跨页或统计整组时请引用完整结果。", "EVIDENCE_MISMATCH");
     if (a.mode === "records" && indices === undefined && call.tool === "search_objects" && call.rows.length > 1) {
       const later = calls.slice(calls.indexOf(call) + 1);
       const narrowed = later.filter(c => !c.error && c.tool === "search_objects" && c.total === 1 &&
@@ -94,7 +98,8 @@ export function checkSources(candidate: unknown, calls: readonly CallRecord[], q
         Object.values(rec(c.arguments.parameters) ?? c.arguments).includes(key)));
       const matches = call.rows.flatMap((r, i) => focused.includes(r.primaryKey) ? [i] : []);
       if (matches.length && matches.length < call.rows.length)
-        return [`${call.id} 含其他候选，后续函数只查了其中的行 ${matches.join(",")}。请引用唯一对象查询，或在 rows 明确指定问题需要的行。`];
+        return rejectVerification(report, "CANDIDATES_PENDING",
+          `${call.id} 含其他候选，后续函数只查了其中的行 ${matches.join(",")}。请引用唯一对象查询，或在 rows 明确指定问题需要的行。`, "OBJECT_MISMATCH");
     }
     if (
       call.readContext.profileId !== current?.profileId ||
@@ -102,21 +107,21 @@ export function checkSources(candidate: unknown, calls: readonly CallRecord[], q
       (call.readContext.scopeFingerprint &&
         call.readContext.scopeFingerprint !== authorized?.scopeFingerprint)
     ) {
-      return ["所引记录已超过当前本体版本或权限范围，请重新读取。"];
+      return rejectVerification(report, "SOURCE_CONTEXT_MISMATCH", "所引记录已超过当前本体版本或权限范围，请重新读取。", "EVIDENCE_MISMATCH");
     }
     if (
       a.mode === "records" &&
       call.nextCursor &&
       !cited.some((next) => next.tool === call.tool && cursor(next) === call.nextCursor)
     ) {
-      return ["结果尚有下一页，请引用所有结果页或缩小范围。"];
+      return rejectVerification(report, "EVIDENCE_INSUFFICIENT", "结果尚有下一页，请引用所有结果页或缩小范围。", "EVIDENCE_MISMATCH");
     }
     if (
       a.mode === "records" &&
       cursor(call) &&
       !cited.some((previous) => previous.tool === call.tool && previous.nextCursor === cursor(call))
     ) {
-      return ["请补上前一页的证据引用。"];
+      return rejectVerification(report, "EVIDENCE_INSUFFICIENT", "请补上前一页的证据引用。", "EVIDENCE_MISMATCH");
     }
     if (
       s?.fields !== undefined &&
@@ -127,7 +132,7 @@ export function checkSources(candidate: unknown, calls: readonly CallRecord[], q
             call.rows.some((r, i) => (!Array.isArray(indices) || indices.includes(i)) && !Object.hasOwn(r, k) && !Object.hasOwn(rec(r.properties) ?? {}, k)),
         ))
     )
-      return ["选择的字段必须存在于所引的返回行。"];
+      return rejectVerification(report, "INVALID_FIELD", "选择的字段必须存在于所引的返回行。", "EVIDENCE_MISMATCH");
     if (
       s?.countDistinct !== undefined &&
       (a.mode !== "records" ||
@@ -136,19 +141,20 @@ export function checkSources(candidate: unknown, calls: readonly CallRecord[], q
         !call.rows.length ||
         !distinctCount(call, cited, s.countDistinct))
     )
-      return ["去重计数需要从第一页引用完整查询，并选择返回行中实际存在的编号、文本或数值字段。"];
+      return rejectVerification(report, "EVIDENCE_INSUFFICIENT", "去重计数需要从第一页引用完整查询，并选择返回行中实际存在的编号、文本或数值字段。", "EVIDENCE_MISMATCH");
     seen.add(call.id);
   }
   if (a.mode === "clarify" && a.reason !== "需要明确业务时点" &&
       candidateEntities(a as Submission, calls) === undefined)
-    return ["请只引用需要用户选择的那一组对象，选出匹配的行。关联查询是佐证，不能把不同对象类型混在同一组选项里。"];
+    return rejectVerification(report, "INVALID_CLARIFICATION", "请只引用需要用户选择的那一组对象，选出匹配的行。关联查询是佐证，不能把不同对象类型混在同一组选项里。", "OBJECT_MISMATCH");
   const asksForCount = question.split(/[，。、,!?！？]/u).some(part =>
     /(?:几|多少)(?:次|张|笔|种)|how many (?:times|distinct|different)\b/iu.test(part) &&
     !/分别|各自|每[个笔张条]|(?:最近|近|前|第|这|那)几/u.test(part));
   if (a.mode === "records" && asksForCount && cited.some(c => c.rows.length > 1) &&
     !a.sources.some(s => rec(s)?.countDistinct !== undefined) &&
     !cited.some(c => c.aggregate?.metrics.some(m => ["count", "countValues", "countDistinct"].includes(String(m.op)))))
-    return ["问题问到了整组的次数或数量。请在涵盖该组的来源填写 countDistinct，按能标识一次业务的编号去重；问每次的明细可另引逐笔记录。"];
+    return rejectVerification(report, "EVIDENCE_INSUFFICIENT",
+      "问题问到了整组的次数或数量。请在涵盖该组的来源填写 countDistinct，按能标识一次业务的编号去重；问每次的明细可另引逐笔记录。", "EVIDENCE_MISMATCH");
   return [];
 }
 

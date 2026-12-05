@@ -5,6 +5,7 @@ import { quantityUnits } from "./field-display.ts";
 import { provenance, rolesOf, type PropertyRoles, type SourceRecord } from "./roles.ts";
 import type { CallRecord, openOntology } from "./ontology.ts";
 import { clarificationCandidates, conversationMessage, distinctCount, receiptLabels, shown, type Submission } from "./receipts.ts";
+import { rejectVerification, type ReportVerification } from "./rejections.ts";
 import type { Resolution } from "./grounding.ts";
 
 type Session = Awaited<ReturnType<typeof openOntology>>;
@@ -29,13 +30,13 @@ export const highlightSchema = {
   } },
 };
 
-export function checkHighlights(answer: WebSubmission, calls: readonly CallRecord[]) {
+export function checkHighlights(answer: WebSubmission, calls: readonly CallRecord[], report?: ReportVerification) {
   for (const h of answer.highlights ?? []) {
     const selected = answer.sources.find(s => s.call === h.call);
     const row = calls.find(c => c.id === h.call)?.rows[h.row];
     if (answer.mode !== "records" || !selected || !row || (selected.rows && !selected.rows.includes(h.row)) ||
         h.fields.some(k => (selected.fields && !selected.fields.includes(k)) || (!Object.hasOwn(row, k) && !Object.hasOwn(record(row.properties) ?? {}, k))))
-      return ["结论只能引用 sources 已选中的行及实际展示的字段。"];
+      return rejectVerification(report, "EVIDENCE_MISMATCH", "结论只能引用 sources 已选中的行及实际展示的字段。");
   }
   return [];
 }

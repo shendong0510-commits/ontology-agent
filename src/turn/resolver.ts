@@ -4,6 +4,7 @@ import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { identifier, resolveMention, resolveType, verifyPrimaryKey, type Resolution } from "../grounding.ts";
 import { earlierToolResults } from "../ontology.ts";
 import type { Entity } from "../receipts.ts";
+import { ToolRejection } from "../rejections.ts";
 import { rec, type Fields, type Session } from "./guards.ts";
 import type { TurnContext } from "./memory.ts";
 
@@ -67,7 +68,7 @@ export function createResolver(session: Session, turn: TurnContext, calendar?: C
     async execute(_id, value, signal) {
       const { type: requested, term } = value as { type: string; term: string };
       const doc = resolveType(typeDocs, requested);
-      if (!doc) throw new Error("请先在本体目录找到可见的对象类型。");
+      if (!doc) throw new ToolRejection("INVALID_OBJECT_TYPE", "请先在本体目录找到可见的对象类型。");
       const type = String(doc.apiName);
       const userMention = fromUser(term);
       const fromRead = () => session.calls.some(c => !c.error && !c.setup &&
@@ -76,7 +77,7 @@ export function createResolver(session: Session, turn: TurnContext, calendar?: C
       if (!userMention && !inQuestion(currentMemory?.lastQuestion, term) &&
           !prior.some(e => e.type === type && (e.key === term || e.title === term)) && !fromRead()) {
         await earlierToolResults();
-        if (!fromRead()) throw new Error("定位词须来自当前问题、已走过的关系或本会话确认的对象。");
+        if (!fromRead()) throw new ToolRejection("INVALID_LOOKUP_TERM", "定位词须来自当前问题、已走过的关系或本会话确认的对象。");
       }
       const keys = await keysForFind(type, term, signal);
       const match = await resolveMention(session, doc, term, signal, keys);
@@ -116,7 +117,7 @@ export function createResolver(session: Session, turn: TurnContext, calendar?: C
 
   async function verifyKey(type: string, key: string, signal?: AbortSignal) {
     const doc = typeDocs.get(type);
-    if (!doc) throw new Error(`${type} 不在当前消费目录中。`);
+    if (!doc) throw new ToolRejection("INVALID_OBJECT_TYPE", `${type} 不在当前消费目录中。`);
     const match = await verifyPrimaryKey(session, doc, key, signal);
     resolved.set(type + "/" + key, match.entity);
     return match.call;
