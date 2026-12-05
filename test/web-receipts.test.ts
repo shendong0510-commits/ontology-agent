@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { CallRecord, openOntology } from "../src/ontology.ts";
-import { checkSources } from "../src/receipts.ts";
+import { checkSources, renderReceipts } from "../src/receipts.ts";
 import { checkHighlights, presentWeb, type WebSubmission } from "../src/web-receipts.ts";
 
 type Session = Awaited<ReturnType<typeof openOntology>>;
@@ -46,6 +46,7 @@ test("the web conclusion leads a context row and every highlighted value belongs
       { objectType: "Visit", primaryKey: "wrong", properties: { origin: "APP", docNo: "E0" } },
       { objectType: "Visit", primaryKey: "N/2", properties: { origin: "APP", docNo: "E1", happenedAt: "2026-12-01T23:52:00Z", loggedAt: "2026-12-01T23:53:00Z" } },
     ])]);
+  s.calls[1].rowSources = [[{ system: "APP", recordId: "E1" }]];
   const answer: WebSubmission = { mode: "records", sources: [{ call: "c3" }, { call: "c4", fields: ["stage", "difference"] }, { call: "c5", rows: [1] }],
     highlights: [{ call: "c3", row: 0, fields: ["eventId"] }, { call: "c4", row: 0, fields: ["stage", "difference"] }] };
   assert.deepEqual(checkHighlights(answer, s.calls), []);
@@ -55,11 +56,16 @@ test("the web conclusion leads a context row and every highlighted value belongs
   assert.equal(evidence.tool, "fn_Timing");
   assert.equal(evidence.requestId, "request-c4");
   assert.equal(evidence.sources[0].ingestedAt, "2026-12-01T23:53:00Z");
-  assert.equal(evidence.sources[1].occurredAt, undefined);
+  assert.equal(evidence.sources.length, 1);
   const withVouchers = presentWeb({ mode: "records", sources: [{ call: "c4" }],
     highlights: [{ call: "c4", row: 0, fields: ["stage", "sourceRecords"] }] }, s, "UTC");
   assert.match(withVouchers.message, /^晚点环节是提货 \[c4\/0\]/);
-  assert.deepEqual(withVouchers.evidence[0].sources.map(v => v.recordId), ["E1", "P2"]);
+  assert.deepEqual(withVouchers.evidence[0].sources.map(v => v.recordId), ["E1"]);
+  assert.doesNotMatch(JSON.stringify(withVouchers.evidence[0]), /P2/);
+  delete s.calls[1].rowSources;
+  const unverified = presentWeb({ mode: "records", sources: [{ call: "c4" }] }, s, "UTC");
+  assert.deepEqual(unverified.evidence[0].sources, []);
+  assert.doesNotMatch(JSON.stringify(unverified.evidence[0]), /E1|P2/);
   assert.equal(view.evidence.some(e => e.ref === "c5/0"), false);
   assert.match(view.evidence.find(e => e.ref === "c5/1")!.object!.href, /pk=N%2F2/);
   for (const h of [{ call: "c4", row: 0, fields: ["sourceRecords"] }, { call: "c5", row: 0, fields: ["primaryKey"] }])
@@ -81,6 +87,22 @@ test("function vouchers keep each source's own timestamps even without other obj
   lookup.rowSources = [[{ system: "WMS", recordId: "first" }], [{ system: "ERP", recordId: "order" }, slip]];
   const view = presentWeb({ mode: "records", sources: [{ call: "c7", rows: [1] }] }, makeSession([lookup]), "Asia/Shanghai");
   assert.deepEqual(view.evidence.map(e => [e.ref, e.sources]), [["c7/1", lookup.rowSources[1]]]);
+});
+
+test("aggregate samples identify objects without treating their keys as original records", () => {
+  const group = call("c1", "aggregate_objects", [{
+    key: [], values: [3], objectCount: 3, sample: ["L0", "L1", "L2"], sampleComplete: true,
+    sampleSources: [{ primaryKey: "L0", system: "LIB", recordId: "ENTRY/L0" }, { primaryKey: "L1" }],
+  }]);
+  group.arguments = { objectType: "LoanRecord" };
+  const s = makeSession([group]);
+  const answer: WebSubmission = { mode: "records", sources: [{ call: "c1" }] };
+  const [evidence] = presentWeb(answer, s, "UTC").evidence;
+  assert.deepEqual(evidence.sources, [{ system: "LIB", recordId: "ENTRY/L0" }]);
+  assert.match(evidence.record, /主键 L1（无原始凭证）.*主键 L2（无原始凭证）/);
+  const cli = renderReceipts(answer, s, "UTC");
+  assert.match(cli, /LIB \/ ENTRY\/L0.*主键 L1（无原始凭证）.*主键 L2（无原始凭证）/);
+  assert.doesNotMatch(cli, /LoanRecord \/ L[12]/);
 });
 
 test("highlights and fallback prose use business units, Chinese booleans and the source's time precision", () => {

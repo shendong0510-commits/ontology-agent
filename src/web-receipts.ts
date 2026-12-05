@@ -2,7 +2,7 @@ import type { answerContext } from "./answer-context.ts";
 import { actionFromReceipt, actionNotice, type ChatAction } from "./action-preview.ts";
 import { groupReceipt } from "./aggregate-receipts.ts";
 import { quantityUnits } from "./field-display.ts";
-import { provenance, rolesOf, type PropertyRoles, type SourceRecord } from "./roles.ts";
+import { provenance, rolesOf, type SourceRecord } from "./roles.ts";
 import type { CallRecord, openOntology } from "./ontology.ts";
 import { clarificationCandidates, conversationMessage, distinctCount, receiptLabels, shown, type Submission } from "./receipts.ts";
 import { rejectVerification, type ReportVerification } from "./rejections.ts";
@@ -39,19 +39,6 @@ export function checkHighlights(answer: WebSubmission, calls: readonly CallRecor
       return rejectVerification(report, "EVIDENCE_MISMATCH", "结论只能引用 sources 已选中的行及实际展示的字段。");
   }
   return [];
-}
-
-function originals(row: Fields, known: Map<string, SourceRecord>, roles?: PropertyRoles, sources?: SourceRecord[]) {
-  const raw = provenance(record(row.properties) ?? row, roles);
-  if (sources) return raw.concat(sources.map(src => ({ ...known.get(src.system + " | " + src.recordId), ...src })));
-  if (!Array.isArray(row.sourceRecords)) return raw;
-  for (const ref of row.sourceRecords) {
-    if (typeof ref !== "string") continue;
-    const split = ref.indexOf(" | ");
-    if (split < 1 || split + 3 >= ref.length) continue;
-    raw.push(known.get(ref) ?? { system: ref.slice(0, split), recordId: ref.slice(split + 3) });
-  }
-  return raw;
 }
 
 function objectLink(profile: string, row: Fields) {
@@ -130,11 +117,15 @@ export function presentWeb(answer: WebSubmission, s: Session, tz: string, mentio
       const count = distinctCount(c, cited, source.countDistinct);
       if (count) totals.push(`${labels.get(source.countDistinct) ?? source.countDistinct}去重后共 ${count.count} 个 [${count.pages.join("、")}]。`);
     }
+    const functionRead = c.tool.startsWith("fn_") || c.tool === "run_function";
     for (const [i, row] of c.rows.entries()) {
       if (source.rows && !source.rows.includes(i)) continue;
       const props = record(row.properties);
       const group = groupReceipt(c, row, tz);
-      const values = group ? { ...row, key: group.key, values: group.values, objectCount: row.objectCount } : props ? { primaryKey: row.primaryKey, title: row.title, ...props } : row;
+      const vouchers = c.rowSources?.[i] ?? [];
+      const values = group ? { ...row, key: group.key, values: group.values, objectCount: row.objectCount }
+        : functionRead && Array.isArray(row.sourceRecords) ? { ...row, sourceRecords: vouchers.map(src => src.system + " | " + src.recordId) }
+        : props ? { primaryKey: row.primaryKey, title: row.title, ...props } : row;
       const keys = source.fields ?? (c.tool === "preview_action" ? ["displayName", "warnings"] :
         group ? ["key", "values", "objectCount"] : Object.keys(values));
       const ref = c.id + "/" + i;
@@ -158,9 +149,12 @@ export function presentWeb(answer: WebSubmission, s: Session, tz: string, mentio
       const obj = objectLink(s.profile!, row);
       const identity = obj ? `${labels.get(String(type?.primaryKey)) ?? "主键"} ${obj.primaryKey}` :
         Object.values(row).map(record).find(v => typeof v?.objectType === "string" && v.primaryKey != null)?.primaryKey;
+      const originals = functionRead
+        ? vouchers.map(src => ({ ...known.get(src.system + " | " + src.recordId), ...src }))
+        : provenance(props ?? row, roles.get(String(row.objectType)));
       evidence.push({ ref, title, tool: c.tool, requestId: c.requestId,
-        record: group ? [group.key, group.qualifier].filter(Boolean).join(" · ") : identity ? String(identity) : title + " · 第 " + (i + 1) + " 条",
-        sources: group?.sources ?? originals(row, known, roles.get(String(row.objectType)), c.rowSources?.[i]), fields, ...(obj && { object: obj }) });
+        record: group ? [group.key, group.qualifier, ...group.withoutOriginal].filter(Boolean).join(" · ") : identity ? String(identity) : title + " · 第 " + (i + 1) + " 条",
+        sources: group?.sources ?? originals, fields, ...(obj && { object: obj }) });
     }
   }
   if (answer.mode === "clarify") {

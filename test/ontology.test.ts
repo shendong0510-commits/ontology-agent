@@ -37,7 +37,7 @@ async function mockOntology(t: TestContext, discovery = false, scopedCatalog = f
     readContext: { version: 1 },
     sourceState: { status: "ready" },
   };
-  const tools = ["search_objects", "get_object", "aggregate_objects", "traverse_link", "fn_Calculate", "fn_Hidden", "describe_ontology", ...(actionPreview ? ["preview_action"] : [])].map(name => ({
+  const tools = ["search_objects", "search_interface_objects", "get_object", "aggregate_objects", "traverse_link", "fn_Calculate", "fn_Hidden", "describe_ontology", ...(actionPreview ? ["preview_action"] : [])].map(name => ({
     name, annotations: { readOnlyHint: true },
     inputSchema: { type: "object", properties: name.startsWith("fn_") ? {
       asOf: { type: "string" }, ...(discovery && { columns: { type: "array", items: { type: "string" } } }),
@@ -75,6 +75,7 @@ async function mockOntology(t: TestContext, discovery = false, scopedCatalog = f
         ? { items: [rawObject], total: 2, nextCursor: "object-page-2" }
         : { items: [{ properties: { [dataTime.property]: time } }], total: 1, nextCursor: null },
       get_object: rawObject,
+      search_interface_objects: { items: [rawObject], total: 1 },
       preview_action: { actionType: "AdjustUnits", displayName: "调整数量", parameters: { quantity: 8 },
         expectedEdits: [], warnings: [], submitHref: "/p/sample-profile/actions?action=AdjustUnits&p.quantity=8", unprefilledParameters: [] },
       aggregate_objects: { groups: [], matchedCount: 0 },
@@ -92,7 +93,7 @@ async function mockOntology(t: TestContext, discovery = false, scopedCatalog = f
         Date.parse((rawObject.properties as { loggedAt?: string }).loggedAt ?? "") > Date.parse(params.arguments.knownAt)) {
       if (params.name === "get_object") return respond({ content: [], isError: true,
         structuredContent: { error: { code: "OBJECT_NOT_KNOWN_AT" } } });
-      pages.search_objects = pages.traverse_link = { items: [], total: 0 };
+      pages.search_objects = pages.search_interface_objects = pages.traverse_link = { items: [], total: 0 };
     }
     const data = pages[params.name] ?? { rows: [{ quantity: "7", ...(discovery && !params.arguments.columns && { voucher: "V1" }) }], total: 1, nextCursor: "page-2" };
     const busy = params.arguments.busy;
@@ -107,6 +108,9 @@ async function mockOntology(t: TestContext, discovery = false, scopedCatalog = f
     const readContext = {
       profileId: settings.ONTOLOGY_MCP_PROFILE, ontologyVersion: 1,
       ...(params.arguments.objectType === "Other" && params.arguments.knownAt && { knownAtUnapplied: ["Other"] }),
+      ...(params.name === "search_interface_objects" && !params.arguments.noReceiptTime && {
+        knownAt: params.arguments.wrongReceiptTime ? "2040-01-01T00:00:00Z" : String(params.arguments.knownAt).replace(".000Z", "Z"),
+      }),
       scopeFingerprint: params.name === "describe_ontology" && !scopedCatalog ? undefined
         : params.arguments.changedScope ? "changed" : "reader",
     };
@@ -206,6 +210,7 @@ test("all object reads use the session cutoff and keep unapplied types in the ca
     Object.assign(rawObject.properties, { loggedAt: "2030-07-01T11:01:00.000Z", note: "future-detail" });
     for (const [name, args] of [
       ["search_objects", { objectType: "Sample", query: {} }],
+      ["search_interface_objects", { interfaceType: "Recorded", query: {} }],
       ["aggregate_objects", { objectType: "Sample", query: { metrics: [{ op: "count" }] } }],
       ["get_object", { objectType: "Sample", primaryKey: "EX-1" }],
       ["traverse_link", { object: { objectType: "Sample", primaryKey: "EX-1" }, side: "related" }],
@@ -220,6 +225,35 @@ test("all object reads use the session cutoff and keep unapplied types in the ca
     await ontology.lookup("search_objects", { objectType: "Other", query: {} });
     assert.deepEqual(ontology.calls.at(-1)?.readContext?.knownAtUnapplied, ["Other"]);
     assert.equal(ontology.failure(), undefined);
+  } finally { await ontology.close(); }
+});
+
+test("an interface page without the session cutoff never enters the response or receipt", async t => {
+  for (const args of [{ noReceiptTime: true }, { wrongReceiptTime: true }]) {
+    await t.test(Object.keys(args)[0], async sub => {
+      const { ontology, rawObject } = await mockOntology(sub, true, true);
+      try {
+        Object.assign(rawObject.properties, { caption: "unverified-interface-row" });
+        const tool = ontology.tools.find(tool => tool.name === "search_interface_objects")!;
+        const response = await tool.execute("interface", { interfaceType: "Recorded", query: {}, ...args });
+        assert.equal(response.isError, true);
+        assert.doesNotMatch(JSON.stringify(response.content), /unverified-interface-row/);
+        assert.equal(ontology.calls.at(-1)?.reasonCode, "AS_OF_MISMATCH");
+        assert.deepEqual(ontology.calls.at(-1)?.rows, []);
+      } finally { await ontology.close(); }
+    });
+  }
+});
+
+test("interface receipts also reject later concrete record times when projected", async t => {
+  const { ontology, rawObject } = await mockOntology(t, true, true);
+  try {
+    Object.assign(rawObject.properties, { loggedAt: "2030-07-01T11:01:00Z", caption: "future-interface-row" });
+    const tool = ontology.tools.find(tool => tool.name === "search_interface_objects")!;
+    const response = await tool.execute("interface", { interfaceType: "Recorded" });
+    assert.equal(response.isError, true);
+    assert.doesNotMatch(JSON.stringify(response.content), /future-interface-row/);
+    assert.deepEqual(ontology.calls.at(-1)?.rows, []);
   } finally { await ontology.close(); }
 });
 

@@ -257,7 +257,9 @@ export function renderReceipts(submission: Submission, s: Session, tz: string): 
       const group = groupReceipt(call, row, tz);
       if (group) {
         lines.push(`${group.key}，${group.values}，对象数 ${row.objectCount} [${call.id}/${i}]`);
-        if (group.qualifier) lines.push(group.qualifier + "：" + group.sources.map(s => s.system + " / " + s.recordId).join("、"));
+        if (group.qualifier) lines.push(group.qualifier + "：" + [
+          ...group.sources.map(s => s.system + " / " + s.recordId), ...group.withoutOriginal,
+        ].join("、"));
         continue;
       }
       const props = rec(row.properties);

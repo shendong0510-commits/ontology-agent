@@ -50,7 +50,7 @@ export type CallListener = (call: CallRecord, timing: CallTiming, summary: strin
 type CallTiming = { elapsedMs: number; error?: string; fatal?: boolean };
 type LookupName = "describe_ontology" | "search_objects" | "find_objects";
 export const lateRecordFailure = "平台返回了业务时点之后同步的记录";
-const timedReads = new Set(["search_objects", "find_objects", "aggregate_objects", "get_object", "traverse_link"]);
+const timedReads = new Set(["search_objects", "search_interface_objects", "find_objects", "aggregate_objects", "get_object", "traverse_link"]);
 const authCodes = new Set(["TOKEN_INVALID", "OPERATION_FORBIDDEN", "MCP_ROLE_FORBIDDEN", "MCP_ORIGIN_INVALID"]);
 
 // A composite tool may need metadata before issuing its evidence read. Wait for
@@ -196,15 +196,21 @@ export async function openOntology(allowedTools: readonly string[] | "discover",
       } else {
         const raw = record(envelope?.data);
         const rows = raw && rowsOf(name, raw);
-        if (asOf && timedReads.has(name) && rows?.some(row => {
+        const cutoff = record(raw?.readContext ?? envelope?.readContext)?.knownAt;
+        const requiresCutoff = name === "search_interface_objects" || (name === "run_function" && args.knownAt != null);
+        if (asOf && requiresCutoff &&
+            (typeof cutoff !== "string" || Date.parse(cutoff) !== Date.parse(asOf))) {
+          // Interface aliases and function results can omit the concrete type's time field.
+          infrastructureReason = entry.reasonCode = "AS_OF_MISMATCH";
+          infrastructureFailure = error = "平台回执的查询时点与会话不符";
+        } else if (asOf && timedReads.has(name) && rows?.some(row => {
           const field = roles.get(String(row.objectType ?? args.objectType))?.knowledgeTime;
           const ingested = field && record(row.properties)?.[field];
           return typeof ingested === "string" && Date.parse(ingested) > Date.parse(asOf);
         })) {
           infrastructureReason = entry.reasonCode = "AS_OF_MISMATCH";
           infrastructureFailure = error = lateRecordFailure;
-        }
-        else if (rows && !JSON.stringify(envelope).includes(token)) {
+        } else if (rows && !JSON.stringify(envelope).includes(token)) {
           entry.rows = name === "find_objects" ? rows.map(row => ({ ...row, objectType: args.objectType })) : rows;
         }
         else error = "MCP 工具结果格式无效或含凭证";
@@ -273,7 +279,8 @@ export async function openOntology(allowedTools: readonly string[] | "discover",
       throw new Error(infrastructureFailure);
     }
     signal?.throwIfAborted();
-    if (asOf && timedReads.has(name)) args = { ...args, knownAt: asOf };
+    if (asOf && (timedReads.has(name) || (name === "run_function" && args.knownAt != null)))
+      args = { ...args, knownAt: asOf };
     const query = name === "search_objects" ? record(args.query) : undefined;
     const provenance = voucherFields(roles.get(String(args.objectType)));
     if (Array.isArray(query?.select) && query.select.length) {

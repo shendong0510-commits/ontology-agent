@@ -63,6 +63,7 @@ export default ({ fauxAssistantMessage, fauxToolCall }) => {
       if (question.startsWith("通用函数")) return invoke("run_function", {
         apiName: "Calculate",
         implementationVersion: question.includes("不需要时点") ? "2.0.0" : "1.0.0",
+        ...(question.includes("知识时点") && { knownAt: "2030-07-02T11:00:00Z" }),
         parameters: question.includes("错时点") ? { asOf: "2030-07-01T10:00:00Z" }
           : question.includes("等价时点") ? { asOf: "2030-07-01T19:00:00+08:00" } : {},
       });

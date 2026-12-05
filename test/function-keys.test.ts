@@ -54,7 +54,7 @@ async function run(t: TestContext, question: string, { items, truncated, scope, 
           focus: { type: "string", description: "Sample 主键" }, asOf: { type: "string" },
           startDate: { type: "string", format: "date" }, endDate: { type: "string", format: "date" },
         } : name === "run_function" ? {
-          apiName: { type: "string" }, implementationVersion: { type: "string" }, parameters: { type: "object" },
+          apiName: { type: "string" }, implementationVersion: { type: "string" }, parameters: { type: "object" }, knownAt: { type: "string" },
         } : {} },
       })),
     });
@@ -62,7 +62,7 @@ async function run(t: TestContext, question: string, { items, truncated, scope, 
     const { name, arguments: args } = params as Input;
     inputs.push({ name, arguments: args });
     let data: Record<string, unknown>;
-    let context = readContext;
+    let context: typeof readContext & { knownAt?: unknown } = readContext;
     if (name === "describe_ontology") {
       data = args.kind === "functionSignature" ? { items: [{
         kind: "functionSignature", apiName: "Calculate", implementationVersion: "2.0.0", parameters: [],
@@ -82,6 +82,7 @@ async function run(t: TestContext, question: string, { items, truncated, scope, 
       if (scope) context = { ...context, scopeFingerprint: scope };
     } else {
       assert.ok(name === "fn_Calculate" || name === "run_function");
+      if (args.knownAt) context = { ...context, knownAt: args.knownAt };
       data = { rows: [{ quantity: "7", ...(/^(?:这周|今天)/u.test(question) && {
         subject: { objectType: "Sample", primaryKey: "A-1" },
       }) }], total: 1 };
@@ -181,6 +182,14 @@ test("run_function accepts an explicitly equivalent cutoff and leaves an undecla
     assert.deepEqual(inputs[1].arguments.parameters, {});
     assert.ok(result?.type === "result" && result.reply.outcome === "verified");
   });
+});
+
+test("an explicit knowledge cutoff on run_function uses the session instant", async t => {
+  const { inputs, result } = await run(t, "通用函数知识时点", { items: [] });
+  assert.deepEqual(inputs.at(-1), { name: "run_function", arguments: {
+    apiName: "Calculate", implementationVersion: "1.0.0", parameters: { asOf }, knownAt: asOf,
+  } });
+  assert.ok(result?.type === "result" && result.reply.outcome === "verified");
 });
 
 test("run_function refuses a conflicting cutoff with the same model feedback as a dedicated tool", async t => {
