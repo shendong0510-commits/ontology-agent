@@ -11,6 +11,7 @@ type Options = Record<"questions" | "model" | "python" | "evaluationDir", string
 type Question = { id: string; category?: string; scenario?: string; split: string; question: string; asOf?: string; timeZone?: string; followUps?: string[] };
 type Attempt = {
   repeat: number; runDir: string; status: "passed" | "failed" | "stopped";
+  turns?: { elapsedMs?: number; toolCalls: number }[];
   steps?: number; toolCalls?: number; mcpCalls?: number; estimatedCost?: number;
   invalidToolCalls?: number; mcpErrors?: number; totalTokens?: number; elapsedMs?: number; actualModel?: string;
   profile?: string; ontologyVersion?: number; effort?: string; asOf?: string;
@@ -27,7 +28,7 @@ async function invoke(exe: string, args: string[], capture?: boolean, input?: st
 }
 
 type Trace = Pick<Metrics, "steps" | "outcome" | "failure" | "failureKind"> & {
-  requestedModel: string; model: string; question: string; asOf: string; zone: string; turn?: number;
+  requestedModel: string; model: string; responseModel?: string; question: string; asOf: string; zone: string; turn?: number; elapsedMs?: number;
   profile: string; version: number; effort: string; stamp: string; calls: { error?: string }[];
 };
 async function liveRun(run: typeof invoke, cli: string, question: Question, model: string, dir: string) {
@@ -44,12 +45,17 @@ async function liveRun(run: typeof invoke, cli: string, question: Question, mode
   if (traces.length !== prompts.length || traces.some(({ trace: t }, i) =>
     (chat && t.turn !== i + 1) || t.question !== prompts[i] || t.requestedModel !== model || t.zone !== question.timeZone ||
     Date.parse(t.asOf) !== Date.parse(question.asOf!) || t.stamp !== traces[0].trace.stamp || t.model !== traces[0].trace.model ||
+    (t.responseModel ?? t.model) !== (traces[0].trace.responseModel ?? traces[0].trace.model) ||
     !Array.isArray(t.calls))) throw new Error("问答记录与题目、业务时点或会话范围不一致。");
   const { trace: last, path } = traces.at(-1)!;
   const failed = traces.find(({ trace: t }) => t.outcome === "unverified")?.trace;
   const calls = traces.flatMap(({ trace }) => trace.calls);
+  const turns = traces.map(({ trace }) => ({
+    elapsedMs: trace.elapsedMs,
+    toolCalls: trace.steps.reduce((sum, step) => sum + step.tools.length, 0),
+  }));
   const metrics: Metrics = { ...last, ...(failed ?? {}), model, steps: traces.flatMap(({ trace }) => trace.steps), mcpTimings: calls };
-  return { code, metrics, actualModel: last.model, profile: last.profile, ontologyVersion: last.version,
+  return { code, metrics, turns, actualModel: last.responseModel ?? last.model, profile: last.profile, ontologyVersion: last.version,
     effort: last.effort, asOf: last.asOf, mcpErrors: calls.filter(c => c.error).length,
     files: [join(path, "trace.json"), join(path, "answer.txt")] };
 }
@@ -113,7 +119,7 @@ export async function runBenchmark(options: Options, run = invoke) {
         if (live) {
           const tokens = metrics.steps.map(step => step.usage.totalTokens);
           if (!tokens.every(n => Number.isSafeInteger(n) && n >= 0)) throw new Error("问答记录缺少有效的 token 用量。");
-          Object.assign(active, { actualModel: live.actualModel, mcpErrors: live.mcpErrors, profile: live.profile,
+          Object.assign(active, { turns: live.turns, actualModel: live.actualModel, mcpErrors: live.mcpErrors, profile: live.profile,
             ontologyVersion: live.ontologyVersion, effort: live.effort, asOf: live.asOf,
             invalidToolCalls: metrics.steps.flatMap(step => step.tools).filter(t => t.isError).length,
             totalTokens: tokens.reduce((sum, n) => sum + n, 0) });

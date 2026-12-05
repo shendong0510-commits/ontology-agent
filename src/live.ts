@@ -117,15 +117,19 @@ export async function runLiveCli(command: string, question: string | undefined, 
   let memory: WorkingMemory | undefined;
   let index = 0;
   async function turn(text: string) {
+    const start = performance.now();
     const out = await runTurn(text, options, memory);
+    const elapsedMs = Math.round(performance.now() - start);
     const path = await mkdtemp(join(where, "answer-"));
     const { result, calls, entities, nextMemory, ...header } = out;
     const record = {
       ...header,
       turn: ++index,
+      elapsedMs,
       effort: out.reasoningEffort ?? "default",
       calls,
       submission: result.answer,
+      responseModel: result.responseModel,
       steps: result.steps,
       failure: result.failure,
       failureKind: result.failureKind,

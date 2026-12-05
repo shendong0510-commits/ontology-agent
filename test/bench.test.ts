@@ -94,8 +94,8 @@ test("live benchmarks run the normal CLI, grade the final reply and charge every
       for (const [i, prompt] of [question, followUp].entries()) {
         const path = join(dir, i ? "answer-a" : "answer-z");
         await mkdir(path, { recursive: true });
-        await writeFile(join(path, "trace.json"), JSON.stringify({ turn: i + 1, question: prompt, zone, asOf, stamp: "v1",
-          calls: [{}], model: "sample", requestedModel: options.model, outcome: "verified", steps: [
+        await writeFile(join(path, "trace.json"), JSON.stringify({ turn: i + 1, elapsedMs: 90 + i, question: prompt, zone, asOf, stamp: "v1",
+          calls: [{}], model: "sample", responseModel: "sample-version", requestedModel: options.model, outcome: "verified", steps: [
             { tools: [{ tool: "find", isError: i === 0 }], usage: { cost: { total: 0 }, totalTokens: 7 } },
           ] }));
         await writeFile(join(path, "answer.txt"), prompt);
@@ -117,6 +117,8 @@ test("live benchmarks run the normal CLI, grade the final reply and charge every
   assert.equal(attempt.steps, 2);
   assert.equal(attempt.mcpCalls, 2);
   assert.equal(attempt.invalidToolCalls, 1);
+  assert.equal(attempt.actualModel, "sample-version");
+  assert.deepEqual(attempt.turns, [{ elapsedMs: 90, toolCalls: 1 }, { elapsedMs: 91, toolCalls: 1 }]);
 });
 
 test("cost gate stops before another attempt and retains completed results", async t => {
