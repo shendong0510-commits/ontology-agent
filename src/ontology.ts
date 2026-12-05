@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { traceFetch, traceScope, withCallId } from "./tracing.ts";
 import { groupDigest } from "./aggregate-receipts.ts";
 import { rolesOf, voucherFields } from "./roles.ts";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
@@ -171,7 +172,7 @@ export async function openOntology(allowedTools: readonly string[] | "discover",
     let error: string | undefined;
     let retryable = false;
     try {
-      const result = await client.callTool(name, args, { signal });
+      const result = await withCallId(id, () => client.callTool(name, args, { signal }));
       envelope = record(result.structuredContent);
       if (result.isError || envelope?.error) {
         const problem = record(envelope?.error);
@@ -286,6 +287,7 @@ export async function openOntology(allowedTools: readonly string[] | "discover",
     await client.connect(new StreamableHttpTransport({
       url: new URL("/mcp/consume", origin),
       headers: { Authorization: `Bearer ${token}`, "X-Profile-Id": profile },
+      ...(traceScope.getStore() && { fetch: traceFetch }),
       openGetStream: false,
     }));
     return client.listTools();

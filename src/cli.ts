@@ -8,6 +8,7 @@ import { openOntology, type DataTime } from "./ontology.ts";
 import { createFinder, type LocationSpec } from "./locate.ts";
 import { runLiveCli } from "./live.ts";
 import { runsRoot } from "./run-directory.ts";
+import { withAgentTrace } from "./tracing.ts";
 
 interface Content {
   tools: string[];
@@ -81,9 +82,13 @@ async function main() {
   }
 
   const dir = resolve(values.content);
-  const content: Content = JSON.parse(await readFile(join(dir, "agent.json"), "utf8"));
-  const modelSpec = values.model;
   const locating = command === "locate";
+  const run = () => runContent(dir, question, locating, values.model, requestedRunDir);
+  return locating ? run() : withAgentTrace(run);
+}
+
+async function runContent(dir: string, question: string, locating: boolean, modelSpec?: string, requestedRunDir?: string) {
+  const content: Content = JSON.parse(await readFile(join(dir, "agent.json"), "utf8"));
   if (locating && !content.location) throw new Error("作业目录缺少 location 配置。");
   if (!locating && !modelSpec) throw new Error("ask 缺少 --model。");
   const preparation = !locating && modelSpec ? await Promise.all([

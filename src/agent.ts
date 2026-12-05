@@ -2,6 +2,7 @@ import { Agent, type AgentTool, type StreamFn, type ThinkingLevel } from "@earen
 import { getCurrentSystemPrompt, getCurrentTools, type Api, type Model, type Usage } from "@earendil-works/pi-ai";
 import { validateEvidence } from "./evidence.ts";
 import { orderedOntologyTools, type CallRecord } from "./ontology.ts";
+import { traceScope, withAgentTrace, withToolSpans } from "./tracing.ts";
 
 const maxTurns = 12;
 const maxToolCalls = 24;
@@ -37,7 +38,16 @@ interface AskOptions extends RenderContext {
 
 const chars = (text: string) => [...text].length;
 
-export async function ask(options: AskOptions) {
+export function ask(options: AskOptions) {
+  return withAgentTrace(async () => {
+    const result = await askOnce(options);
+    traceScope.getStore()?.turn.outcome(result.answer ? "accepted" : "unverified", result.failureKind, undefined);
+    return result;
+  });
+}
+
+async function askOnce(options: AskOptions) {
+  const tracing = traceScope.getStore()?.turn;
   const { asOf, calls, timeZone, defaultUnit } = options;
   const evidenceHint = options.verify ? "按 submit_answer 的参数说明引用查询回执。" : "证据用返回的调用编号和零基行号。";
   const systemPrompt = `事实只用实际工具结果。${evidenceHint}
@@ -69,16 +79,18 @@ ${options.includesSessionTime ? "" : `当前数据时刻：${asOf}\n\n`}${option
     // Candidate order and row offsets come from the resolver's receipt. Let the same
     // schema and evidence checks validate it without asking the model to transcribe it.
     prepareArguments(input) { return options.pendingClarification?.(input) ?? input; },
-    async execute(_id, candidate) {
+    async execute(id, candidate) {
       const errors = (options.verify ?? validateEvidence)(candidate, calls);
+      tracing?.verify(id, errors);
       if (!errors.length) answer = candidate as Answer;
       const text = errors.length ? errors.slice(0, 8).join("\n") : "答卷通过核对。";
       return { content: [{ type: "text", text }], details: {}, isError: errors.length > 0 };
     },
   };
 
+  const allTools = withToolSpans([...orderedOntologyTools(options.tools), submitTool]);
   const agent = new Agent({
-    initialState: { model: options.model, systemPrompt, tools: [...orderedOntologyTools(options.tools), submitTool], ...(options.thinkingLevel && { thinkingLevel: options.thinkingLevel }) },
+    initialState: { model: options.model, systemPrompt, tools: allTools, ...(options.thinkingLevel && { thinkingLevel: options.thinkingLevel }) },
     toolExecution: "parallel",
     streamFn(model, context, streamOptions) {
       systemChars = chars(getCurrentSystemPrompt(context.messages));
@@ -88,6 +100,7 @@ ${options.includesSessionTime ? "" : `当前数据时刻：${asOf}\n\n`}${option
         if (message.role === "system") continue;
         inputChars += chars(typeof message.content === "string" ? message.content : JSON.stringify(message.content));
       }
+      tracing?.startModel(model.id);
       return options.streamFn(model, context, streamOptions);
     },
     async beforeToolCall({ toolCall }) {
@@ -107,7 +120,7 @@ ${options.includesSessionTime ? "" : `当前数据时刻：${asOf}\n\n`}${option
     prepareNextTurnWithContext({ toolResults, context }) {
       if (options.verify && (steps.length >= maxTurns - 3 || toolCount >= maxToolCalls - 4)) {
         const text = "请从已有回执提交能核实的答案。证据不足时提交澄清请求。";
-        return { context: { ...context, tools: [submitTool] },
+        return { context: { ...context, tools: [allTools[allTools.length - 1]] },
           messages: [{ role: "user", content: text, timestamp: Date.now() }] };
       }
       if (toolResults.length) return;
@@ -121,7 +134,10 @@ ${options.includesSessionTime ? "" : `当前数据时刻：${asOf}\n\n`}${option
       tools = [];
       overLimit.clear();
     } else if (event.type === "tool_execution_start") {
+      tracing?.startTool(event.toolCallId, allTools.some(t => t.name === event.toolName) ? event.toolName : "unknown_tool");
       if (++toolCount > maxToolCalls) overLimit.add(event.toolCallId);
+    } else if (event.type === "message_end" && event.message.role === "assistant") {
+      tracing?.endModel(event.message);
     } else if (event.type === "turn_end" && event.message.role === "assistant") {
       responseModel = event.message.responseModel ?? event.message.model;
       steps.push(snapshotTurn(steps.length + 1, event.message.usage));
@@ -131,6 +147,7 @@ ${options.includesSessionTime ? "" : `当前数据时刻：${asOf}\n\n`}${option
       attempts++;
     }
     const call = event.result.details?.call;
+    tracing?.endTool(event.toolCallId, event.toolName, event.isError, calls.find(c => c.id === call));
     const summary = event.result.content?.find((block: { type: string }) => block.type === "text")?.text;
     const feedback = event.isError && event.toolName === submit && typeof summary === "string"
       ? { feedback: summary.slice(0, 360) } : {};

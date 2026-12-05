@@ -19,13 +19,18 @@ import { nextMemory, prepareTurn, type WorkingMemory } from "./turn/memory.ts";
 import { buildInstructions, catalogLayout } from "./turn/prompt.ts";
 import { createResolver } from "./turn/resolver.ts";
 import { answerSchema, turnVerification, webAnswerSchema } from "./turn/verify.ts";
+import { traceScope, withAgentTrace } from "./tracing.ts";
 
 export type { WorkingMemory } from "./turn/memory.ts";
 export { verifySubmission, webAnswerSchema } from "./turn/verify.ts";
 
 type Options = { onProgress?: (step: NonNullable<ReturnType<typeof progressStep>>) => void; model?: string; reasoningEffort?: ThinkingLevel; "as-of"?: string; "time-zone"?: string; "run-dir"?: string; web?: boolean };
 
-export async function runTurn(question: string, input: Options, memory?: WorkingMemory) {
+export function runTurn(question: string, input: Options, memory?: WorkingMemory) {
+  return withAgentTrace(() => runTurnOnce(question, input, memory));
+}
+
+async function runTurnOnce(question: string, input: Options, memory?: WorkingMemory) {
   let notify: ((call: CallRecord) => void) | undefined;
   const session = await openOntology("discover", { asOf: input["as-of"] }, call => notify?.(call));
   const onProgress = input.onProgress;
@@ -83,6 +88,7 @@ export async function runTurn(question: string, input: Options, memory?: Working
       },
     });
     const stored = nextMemory(result.answer as Submission | undefined, session, turn, resolution.resolved, resolution.hasPending);
+    traceScope.getStore()?.turn.outcome(stored.outcome, result.failureKind, session.readContext?.ontologyVersion);
     return {
       result,
       outcome: stored.outcome,
