@@ -35,5 +35,8 @@ for (const web of [false, true]) {
     const next = promptLayers({ ...input, guidance: guide, question: "另一个问题", asOf: "2031-01-01T00:00:00Z", prior: [] });
     assert.deepEqual(layers.slice(0,3), next.slice(0,3));
     assert.notEqual(layers[3], next[3]);
+    const resumed = promptLayers({ ...input, guidance: guide, conversationText: "过去的问答文字" });
+    assert.deepEqual(resumed.slice(0,4), layers.slice(0,4));
+    assert.match(resumed[4], /当前权限和业务时点重新查询事实。\n过去的问答文字/);
   });
 }

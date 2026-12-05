@@ -24,7 +24,7 @@ import { traceScope, withAgentTrace } from "./tracing.ts";
 export type { WorkingMemory } from "./turn/memory.ts";
 export { verifySubmission, webAnswerSchema } from "./turn/verify.ts";
 
-type Options = { onProgress?: (step: NonNullable<ReturnType<typeof progressStep>>) => void; model?: string; reasoningEffort?: ThinkingLevel; "as-of"?: string; "time-zone"?: string; "run-dir"?: string; web?: boolean };
+type Options = { onProgress?: (step: NonNullable<ReturnType<typeof progressStep>>) => void; model?: string; reasoningEffort?: ThinkingLevel; "as-of"?: string; "time-zone"?: string; "run-dir"?: string; web?: boolean; conversationText?: string };
 
 export function runTurn(question: string, input: Options, memory?: WorkingMemory) {
   return withAgentTrace(() => runTurnOnce(question, input, memory));
@@ -59,7 +59,7 @@ async function runTurnOnce(question: string, input: Options, memory?: WorkingMem
     const anchors = await prefetch(session, question);
     const instructions = buildInstructions({
       ...turn, catalog: session.catalog, guidance: session.guidance, layout, question: turn.task, anchors: anchors.hints, period,
-      tz, asOf: session.asOf, web: input.web,
+      tz, asOf: session.asOf, web: input.web, conversationText: input.conversationText,
     });
     let presentation: ReturnType<typeof presentWeb> | undefined;
     const result = await ask({

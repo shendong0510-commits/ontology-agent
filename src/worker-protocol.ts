@@ -10,6 +10,7 @@ export interface TurnRequest {
   asOf: string;
   timeZone: string;
   memory: WorkingMemory | null;
+  conversationText?: string;
   reasoningEffort?: ThinkingLevel;
 }
 

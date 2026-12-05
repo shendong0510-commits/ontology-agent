@@ -490,6 +490,18 @@
           ],
           "title": "Memory"
         },
+        "conversationText": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Conversationtext"
+        },
         "reasoningEffort": {
           "anyOf": [
             {

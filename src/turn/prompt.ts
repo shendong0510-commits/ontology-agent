@@ -15,6 +15,7 @@ type PromptInput = Pick<TurnContext, "prior" | "currentMemory" | "candidates" | 
   tz: string;
   asOf: string;
   web?: boolean;
+  conversationText?: string;
 };
 
 export function catalogLayout(catalog: Fields[], limit = Number(process.env.ONTOLOGY_AGENT_CATALOG_CHARS ?? 6000)) {
@@ -49,6 +50,7 @@ export function promptLayers(input: PromptInput) {
   ].filter(Boolean).join("\n");
   const vocabulary = layout.tier === "full" ? vocabularyMatches(catalog, question) : [];
   const round = [
+    input.conversationText ? "旧对话文字，仅用于理解本轮追问。请在当前权限和业务时点重新查询事实。\n" + input.conversationText : "",
     input.period ? "范围内已换算的业务时间条件（含起不含止）：" + JSON.stringify(input.period) : "",
     vocabulary.length ? "本轮原话命中的已发布类型或属性名称及别名。重名按对象角色区分：" + JSON.stringify(vocabulary) : "",
     input.anchors?.length ? "预检索候选，未经确认。需要核实的对象须重新读取。\n" + JSON.stringify(input.anchors) : "",

@@ -3,7 +3,7 @@ import { lateRecordFailure } from "./ontology.ts";
 import { configuredModel } from "./model.ts";
 import type { ProgressStep, TurnEvent, TurnFailure, TurnRequest, TurnResponse } from "./worker-protocol.ts";
 
-export async function handleTurn({ question, asOf, timeZone, memory, reasoningEffort }: TurnRequest, onProgress?: (step: ProgressStep) => void): Promise<TurnResponse | TurnFailure> {
+export async function handleTurn({ question, asOf, timeZone, memory, conversationText, reasoningEffort }: TurnRequest, onProgress?: (step: ProgressStep) => void): Promise<TurnResponse | TurnFailure> {
 
   try {
     new Intl.DateTimeFormat("zh-CN", { timeZone });
@@ -15,7 +15,7 @@ export async function handleTurn({ question, asOf, timeZone, memory, reasoningEf
     return { error: "AGENT_MODEL_FAILED" };
   }
 
-  const turn = await runTurn(question, { web: true, onProgress, "as-of": asOf, "time-zone": timeZone, model, reasoningEffort }, memory ?? undefined);
+  const turn = await runTurn(question, { web: true, onProgress, conversationText, "as-of": asOf, "time-zone": timeZone, model, reasoningEffort }, memory ?? undefined);
   const { failureKind } = turn.result;
   if (failureKind === "model") return { error: "AGENT_MODEL_FAILED" };
   if (failureKind === "infrastructure") {
