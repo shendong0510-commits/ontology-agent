@@ -101,6 +101,35 @@ export async function resolveMention(session: Session, doc: Fields, term: string
   return result("similar", hits.map(hit => hit.entity));
 }
 
+export async function verifyPrimaryKey(session: Session, doc: Fields, key: string, signal?: AbortSignal) {
+  const type = String(doc.apiName);
+  const property = doc.primaryKey;
+  if (typeof property !== "string") throw new Error(`当前本体目录未提供 ${type} 的主键字段。`);
+  const properties: Fields[] = Array.isArray(doc.properties) ? doc.properties : [];
+  const field = properties.find(p => p.apiName === property);
+  const primaryKey = obj(field?.dataType)?.base === "integer" ? Number(key) : key;
+  if (typeof primaryKey === "number" && (!Number.isSafeInteger(primaryKey) || String(primaryKey) !== key))
+    throw new Error(`${type} 的主键须为整数的完整十进制表示。`);
+  // Use the resolver's scoped, time-bound lookup. Restrict it to the exact key so
+  // a matching title or a truncated set of similar codes cannot prove identity.
+  const { entry } = await session.lookup("find_objects", {
+    objectType: type, text: key, primaryKeys: [primaryKey], properties: [property], limit: 2,
+  }, signal);
+  const subject = `${type} 主键 ${key} [${entry.id}]`;
+  if (entry.rows.length > 1 || (entry.total ?? 0) > 1)
+    throw new Error(`${subject} 查到多条记录，无法确认唯一对象。`);
+  if (!entry.exhaustive || entry.truncated || entry.nextCursor || (entry.total !== undefined && entry.total !== entry.rows.length))
+    throw new Error(`${subject} 的核对结果不完整，无法确认唯一对象。`);
+  const row = entry.rows[0];
+  const entity = row && entityReference(row);
+  if (entity?.type !== type || row.primaryKey !== primaryKey || row.match !== "exact" || row.matchedProperty !== property) {
+    if (!row) entry.primaryKeyCheck = "missing";
+    throw new Error(`${subject} 在本轮时点和消费范围内查不到完全匹配的主键。`);
+  }
+  entry.primaryKeyCheck = "exact";
+  return { entity, call: entry.id };
+}
+
 export function clarificationFor(pending: Iterable<Resolution>): Submission | undefined {
   const matches = [...pending];
   if (!matches.length) return;

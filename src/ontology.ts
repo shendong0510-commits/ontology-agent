@@ -37,6 +37,7 @@ export interface CallRecord {
   nextCursor?: string;
   error?: string;
   setup?: "catalog" | "scope";
+  primaryKeyCheck?: "exact" | "missing";
 }
 
 export interface DataTime { objectType: string; property: string }

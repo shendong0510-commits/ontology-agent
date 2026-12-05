@@ -167,7 +167,7 @@ export function createQueryTool(session: Session, onUnique: (type: string, row: 
       const filter = planned && await fitFilter(session, types, index, args.type, planned, signal);
       const query = { ...(filter && { filter }), ...(args.select && { select: args.select }), ...(args.cursor && { cursor: args.cursor }), pageSize: 50 };
       const found = await session.lookup("search_objects", { objectType: args.type, query }, signal);
-      if (found.total === 1 && found.entry.rows.length === 1) {
+      if (found.total === 1 && found.entry.rows.length === 1 && !found.nextCursor) {
         await earlierToolResults();
         onUnique(args.type, found.entry.rows[0]);
       }

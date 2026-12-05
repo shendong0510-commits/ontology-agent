@@ -79,7 +79,7 @@ export function checkSources(candidate: unknown, calls: readonly CallRecord[], q
     if (call.aggregate && groupDigest(call.rows) !== call.aggregate.digest) return ["聚合组与本轮原始回执不一致，请重新查询。"];
     if ((call.setup || ["describe_ontology", "get_type"].includes(call.tool)) && a.mode === "records")
       return ["目录或连接检查不能作为业务记录交卷。"];
-    if (call.tool === "find_objects" && a.mode === "records")
+    if (call.tool === "find_objects" && !call.primaryKeyCheck && a.mode === "records")
       return ["对象候选只用于定位和澄清。请按已确认的主键重新读取业务事实。"];
     const indices = s?.rows;
     if (indices !== undefined && (!Array.isArray(indices) || !indices.length ||

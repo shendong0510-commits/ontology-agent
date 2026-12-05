@@ -51,7 +51,10 @@ test("scopes direct candidate reads and rejects choices taken from an unrelated 
   const session = { tools: [{ name: "find_objects", async execute(_id: string, args: unknown) {
     argumentsSeen = args; return { content: [], details: {} };
   } }] } as unknown as Session;
-  const [find] = guardTools(session, false, new Map(), async () => ["A", "B"]);
+  const [find] = guardTools(session, false, {
+    resolved: new Map(), hasPending: () => false, keysForFind: async () => ["A", "B"],
+    verifyKey: async () => assert.fail("candidate scoping should not verify a function key"),
+  });
   await find.execute("lookup", { objectType: "Item", text: "配件" });
   assert.deepEqual(argumentsSeen, { objectType: "Item", text: "配件", primaryKeys: ["A", "B"] });
   const page = { id: "c1", tool: "search_objects", arguments: { objectType: "Item" },

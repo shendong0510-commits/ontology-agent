@@ -1,7 +1,7 @@
 import { candidateKeys, candidateRule } from "./candidate-scope.ts";
 import type { CalendarRange } from "../day-period.ts";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
-import { identifier, resolveMention, resolveType, type Resolution } from "../grounding.ts";
+import { identifier, resolveMention, resolveType, verifyPrimaryKey, type Resolution } from "../grounding.ts";
 import { earlierToolResults } from "../ontology.ts";
 import type { Entity } from "../receipts.ts";
 import { rec, type Fields, type Session } from "./guards.ts";
@@ -113,5 +113,14 @@ export function createResolver(session: Session, turn: TurnContext, calendar?: C
     const key = String(row.primaryKey);
     resolved.set(type + "/" + key, { type, key, title: String(row.title ?? key) });
   }
-  return { resolver, resolved, mentions, pendingMentions, hasPending, ambiguousReads, confirmRow, fromUser, keysForFind, allowsChoice };
+
+  async function verifyKey(type: string, key: string, signal?: AbortSignal) {
+    const doc = typeDocs.get(type);
+    if (!doc) throw new Error(`${type} 不在当前消费目录中。`);
+    const match = await verifyPrimaryKey(session, doc, key, signal);
+    resolved.set(type + "/" + key, match.entity);
+    return match.call;
+  }
+
+  return { resolver, resolved, mentions, pendingMentions, hasPending, ambiguousReads, confirmRow, verifyKey, fromUser, keysForFind, allowsChoice };
 }
