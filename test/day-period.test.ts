@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { validateToolCall } from "@earendil-works/pi-ai";
+import { normalizeEndOfDay, normalizeToolTimes } from "../src/tool-time.ts";
+import { answerSchema } from "../src/turn/verify.ts";
 import { answerContext } from "../src/answer-context.ts";
 import { resolveDayPeriod } from "../src/day-period.ts";
 import { createQueryTool } from "../src/planner.ts";
@@ -59,4 +62,41 @@ test("planner applies the published field and verifies the same instant, includi
   assert.deepEqual(checkWindow({ ...answer, window }, calls, types, period), []);
   assert.match(answerContext({ ...answer, window }, calls, [], period, "UTC").message, /上午.*00:00 至 12:00/);
   assert.match(checkWindow({ ...answer, window, sources: [{ call: "c2" }] }, calls, types, period)[0], /时段之外/);
+});
+
+test("tool times accept zoned end-of-day and normalize it before evidence checks", () => {
+  const window = { objectType: "Job", property: "due", gte: "2028-02-28T24:00:00Z", lt: "2028-02-29T24:00:00.000+05:30" };
+  const args = { mode: "records", sources: [{ call: "c1" }], window };
+  const expected = { ...args, window: { ...window, gte: "2028-02-29T00:00:00Z", lt: "2028-03-01T00:00:00+05:30" } };
+  const tools = [{ name: "submit_answer", description: "", parameters: answerSchema }];
+  for (const candidate of [args, expected]) {
+    validateToolCall(tools, { type: "toolCall", name: "submit_answer", id: "t", arguments: candidate });
+    assert.deepEqual(normalizeToolTimes(answerSchema, candidate), expected);
+  }
+  const end = "2026-12-31T24:00:00-04:00";
+  const typed = { properties: { at: { anyOf: [{ type: "null" }, { format: "date-time" }] }, id: { type: "string" } } };
+  assert.deepEqual(normalizeToolTimes(typed, { at: end, id: end }), { at: "2027-01-01T00:00:00-04:00", id: end });
+  for (const value of ["2027-02-29T24:00:00Z", "2028-02-29T24:00:01Z", "2028-02-29T24:00:00.01Z", "2028-02-29T24:00:00"])
+    assert.throws(() => normalizeEndOfDay(value));
+});
+
+test("verifies function references against original timestamps from a whole-day projection", () => {
+  const period = resolve("下午的工单")!;
+  const projection: CallRecord = { id: "c1", tool: "search_objects", arguments: { objectType: "Job", query: {
+    select: ["item", "due"], filter: { all: [
+      { property: "due", op: "gte", value: "2030-06-21T00:00:00+08:00" },
+      { property: "due", op: "lt", value: "2030-06-22T00:00:00+08:00" },
+    ] },
+  } }, rows: [{ primaryKey: "J", properties: { due: period.gte } }] };
+  const fn: CallRecord = { id: "c2", tool: "fn_Report", arguments: {}, rows: [{ job: { objectType: "Job", primaryKey: "J" } }] };
+  const answer = { mode: "records" as const, sources: [{ call: "c2" }] };
+  const calls = [projection, fn];
+  const window = inferredPeriodWindow(answer, calls, types, period)!;
+  assert.equal(window.property, "due");
+  assert.deepEqual(checkWindow({ ...answer, window }, calls, types, period), []);
+  for (const properties of [{ due: period.lt }, {}]) {
+    projection.rows[0].properties = properties;
+    assert.equal(inferredPeriodWindow(answer, calls, types, period), undefined);
+    assert.match(checkWindow({ ...answer, window }, calls, types, period)[0], /时段之外/);
+  }
 });

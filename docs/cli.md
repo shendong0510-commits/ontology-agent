@@ -1,6 +1,6 @@
 # 命令行与评测
 
-`ONTOLOGY_AGENT_CATALOG_CHARS` 控制完整目录的字符上限，默认 6000。运行记录中 `catalogTier` 为 `full` 或 `compact`，`prefetch` 记录调用数和总毫秒数。CLI 或 09 评测可给 `ONTOLOGY_AGENT_ABLATE` 的逗号列表加入 `prefetch` 关闭预检索。网页服务固定使用正常配置。
+`ONTOLOGY_AGENT_CATALOG_CHARS` 控制完整目录的字符上限，默认 6000。运行记录中 `catalogTier` 为 `full` 或 `compact`，`prefetch` 记录调用数和总毫秒数。CLI 和批量评测可给 `ONTOLOGY_AGENT_ABLATE` 的逗号列表加入 `prefetch` 关闭预检索。网页服务固定使用正常配置。
 
 在仓库根目录用 Node.js 24 运行 `npm ci`。`node src/cli.ts --help` 列出问答和定位命令。下面按运行时需要准备的东西区分入口。
 

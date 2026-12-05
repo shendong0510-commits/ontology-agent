@@ -1,3 +1,4 @@
+import { normalizeEndOfDay } from "./tool-time.ts";
 import type { DayPeriod } from "./day-period.ts";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { earlierToolResults, type openOntology } from "./ontology.ts";
@@ -52,7 +53,7 @@ function route(edges: Map<string, Edge[]>, from: string, to: string, via?: strin
 function valueFor(raw: unknown, base: unknown): unknown {
   if (raw === null) return null;
   if (base === "timestamp" && typeof raw === "string" && /(?:Z|[+-]\d\d:\d\d)$/.test(raw) && Number.isFinite(Date.parse(raw)))
-    return new Date(raw).toISOString();
+    return new Date(normalizeEndOfDay(raw)).toISOString();
   if (base === "decimal" && (typeof raw === "string" || Number.isSafeInteger(raw)) && /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/.test(String(raw))) return String(raw);
   if (base === "string" && typeof raw === "string" || base === "boolean" && typeof raw === "boolean" ||
       base === "integer" && Number.isSafeInteger(raw) || base === "double" && typeof raw === "number" && Number.isFinite(raw) ||

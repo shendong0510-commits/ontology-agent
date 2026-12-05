@@ -1,3 +1,4 @@
+import { dayEndPattern, normalizeEndOfDay } from "./tool-time.ts";
 import type { DayPeriod } from "./day-period.ts";
 import type { CallRecord } from "./ontology.ts";
 import type { Submission } from "./receipts.ts";
@@ -5,7 +6,10 @@ import { propertyRoles } from "./roles.ts";
 
 type Fields = Record<string, unknown>;
 export type AnswerWindow = { objectType: string; property: string; gte: string; lt?: string; lte?: string };
-const instant = { type: "string", format: "date-time" };
+const instant = {
+  type: "string", anyOf: [{ format: "date-time" }, { pattern: dayEndPattern.source }],
+  description: "带时区的时刻。日终可写成 2026-12-31T24:00:00+08:00，等同于 2027-01-01T00:00:00+08:00。",
+};
 export const windowSchema = {
   type: "object", required: ["objectType", "property", "gte"], additionalProperties: false,
   properties: { objectType: { type: "string", minLength: 1 }, property: { type: "string", minLength: 1 }, gte: instant, lt: instant, lte: instant },
@@ -20,7 +24,9 @@ function predicates(filter: unknown): Fields[] {
 }
 
 function timestamp(value: unknown) {
-  return typeof value === "string" && /T\d{2}:\d{2}.*(?:Z|[+-]\d{2}:\d{2})$/i.test(value) ? Date.parse(value) : NaN;
+  if (typeof value !== "string" || !/T\d{2}:\d{2}.*(?:Z|[+-]\d{2}:\d{2})$/i.test(value)) return NaN;
+  try { return Date.parse(normalizeEndOfDay(value)); }
+  catch { return NaN; }
 }
 
 function references(value: unknown, type: string): string[] {
@@ -87,8 +93,14 @@ export function inferredPeriodWindow(answer: Submission, calls: readonly CallRec
   else for (const call of calls) {
     if (call.tool !== "search_objects" || call.setup || call.error) continue;
     const objectType = String(call.arguments.objectType), doc = types.get(objectType);
-    for (const p of predicates(obj(call.arguments.query)?.filter)) {
-      if (p.op !== "gte" || timestamp(p.value) !== timestamp(period.gte) || !Array.isArray(doc?.properties) ||
+    const query = obj(call.arguments.query);
+    const bounds = predicates(query?.filter);
+    for (const p of bounds) {
+      // A full-day candidate read can also establish a smaller period from its projected original timestamps.
+      const coversPeriod = timestamp(p.value) < timestamp(period.gte) && Array.isArray(query?.select) &&
+        query.select.includes(p.property) && bounds.some(b => b.property === p.property &&
+          (b.op === "lt" || b.op === "lte") && timestamp(b.value) >= timestamp(period.lt));
+      if (p.op !== "gte" || !(timestamp(p.value) === timestamp(period.gte) || coversPeriod) || !Array.isArray(doc?.properties) ||
           !doc.properties.some(field => field.apiName === p.property && field.dataType?.base === "timestamp")) continue;
       const property = String(p.property);
       fields.set(objectType + "/" + property, { objectType, property });

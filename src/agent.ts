@@ -1,5 +1,6 @@
 import { Agent, type AgentTool, type StreamFn, type ThinkingLevel } from "@earendil-works/pi-agent-core";
 import { getCurrentSystemPrompt, getCurrentTools, type Api, type Model, type Usage } from "@earendil-works/pi-ai";
+import { normalizeToolTimes } from "./tool-time.ts";
 import { validateEvidence } from "./evidence.ts";
 import { orderedOntologyTools, type CallRecord } from "./ontology.ts";
 import { traceScope, withAgentTrace, withToolSpans } from "./tracing.ts";
@@ -78,7 +79,10 @@ ${options.includesSessionTime ? "" : `当前数据时刻：${asOf}\n\n`}${option
     parameters: options.answerSchema,
     // Candidate order and row offsets come from the resolver's receipt. Let the same
     // schema and evidence checks validate it without asking the model to transcribe it.
-    prepareArguments(input) { return options.pendingClarification?.(input) ?? input; },
+    prepareArguments(input) {
+      const prepared = normalizeToolTimes(options.answerSchema, input);
+      return options.pendingClarification?.(prepared) ?? prepared;
+    },
     async execute(id, candidate) {
       const errors = (options.verify ?? validateEvidence)(candidate, calls);
       tracing?.verify(id, errors);

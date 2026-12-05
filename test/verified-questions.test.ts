@@ -39,6 +39,7 @@ test("restricts candidates using the published plant and demand day, keeping all
     return { entry: { rows } };
   } } as unknown as Parameters<typeof candidateKeys>[0];
   assert.deepEqual(await candidateKeys(session, rule, "北厂今天要的物料", date), ["A", "B"]);
+  assert.deepEqual((queries[1].query as { select: string[] }).select, ["itemId", "due"]);
   assert.deepEqual((queries[1].query as { filter: unknown }).filter, { all: [
     { property: "due", op: "gte", value: date.gte }, { property: "due", op: "lt", value: date.lt },
     { any: [{ property: "siteId", op: "eq", value: "north" }] },

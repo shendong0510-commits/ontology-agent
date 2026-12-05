@@ -41,7 +41,7 @@ export async function candidateKeys(session: Session, rule: NonNullable<ReturnTy
   }
   if (!conditions.length) return;
   const result = await session.lookup("search_objects", { objectType: rule.source,
-    query: { select: [rule.key], filter: { all: conditions }, pageSize: 200 } }, signal, "preparation");
+    query: { select: [rule.key, rule.date], filter: { all: conditions }, pageSize: 200 } }, signal, "preparation");
   if (result.entry.nextCursor) throw new Error("限定范围内的记录超过 200 行，请缩小对象范围或日期。");
   return [...new Set(result.entry.rows.flatMap(row => {
     const key = (row.properties as Record<string, unknown> | undefined)?.[rule.key];

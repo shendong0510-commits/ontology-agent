@@ -1,3 +1,4 @@
+import { normalizeEndOfDay, normalizeToolTimes } from "./tool-time.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { traceFetch, traceScope, withCallId } from "./tracing.ts";
 import { groupDigest } from "./aggregate-receipts.ts";
@@ -330,7 +331,7 @@ export async function openOntology(allowedTools: readonly string[] | "discover",
         catalog.push(...page.entry.rows);
         cursor = page.nextCursor;
       }
-      asOf = dataTime.asOf ?? (typeof baseline.asOf === "string" ? baseline.asOf : "");
+      asOf = normalizeEndOfDay(dataTime.asOf ?? (typeof baseline.asOf === "string" ? baseline.asOf : ""));
       roles = rolesOf(catalog);
       const first = catalog[0];
       // Older platforms report the scope fingerprint only on instance reads.
@@ -359,7 +360,7 @@ export async function openOntology(allowedTools: readonly string[] | "discover",
         description: description ?? title ?? name,
         parameters: normalizeMcpInputSchema(fullReceipt ? { ...modelSchema, properties: agentProperties } : modelSchema),
         prepareArguments(value) {
-          const args = { ...record(value) };
+          const args = { ...record(normalizeToolTimes(inputSchema, value)) };
           if (fullReceipt) delete args.columns;
           if (!hasTime || !asOf) return args;
           const inputs = grouped ? record(args.parameters) ?? {} : args;
