@@ -1,7 +1,8 @@
 """沿已授权 MCP 会话逐页发现工具，清单完整后才开放受信读操作。"""
 
 from asyncio import CancelledError
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal, NamedTuple
 
@@ -24,6 +25,9 @@ _OBJECT_TOOLS = {"lookup_objects", "query_objects"}
 _DATA_TOOLS = _OBJECT_TOOLS | {"call_function"}
 _SUPPORTED = _DIRECTORY_TOOLS | _DATA_TOOLS
 type Stop = Literal["budget", "protocol", "invalid_cursor", "invalidated"]
+
+# 由运行端在打开独占访问前绑定。一次上层读取可能在 SDK 内发起多次分页请求。
+read_time_left: ContextVar[Callable[[], float] | None] = ContextVar("read_time_left", default=None)
 
 
 class CatalogRef(NamedTuple):
@@ -117,9 +121,17 @@ class ReadAccess:
 
     def _reserve(self) -> bool:
         """每次交给 SDK 前扣一次，不能等到收到响应才扣。"""
-        if not self.remaining:
+        if not self.remaining or self._expired():
             return False
         self._requests += 1
+        return True
+
+    def _expired(self) -> bool:
+        """每页派发前和回包后检查，失效后不再接受本次访问的任何依据。"""
+        remaining = read_time_left.get()
+        if remaining is None or remaining() > 0:
+            return False
+        self.invalidate()
         return True
 
     def invalidate(self) -> None:
@@ -168,6 +180,9 @@ async def _discover(
                 # 低层会话可能同时抛出传输、协议和反序列化异常。诊断不回传异常正文。
                 access.stop = "protocol"
                 return access
+            if access._expired():
+                timer.outcome = "invalidated"
+                return access
             if page.result_type != "complete":
                 access.stop = "protocol"
                 return access
@@ -203,5 +218,5 @@ async def _discover(
             params = PaginatedRequestParams(cursor=cursor)
         finally:
             timer.store()
-    access.stop = "budget"
+    access.stop = access.stop or "budget"
     return access

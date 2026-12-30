@@ -1,4 +1,4 @@
-// 只从这次核准的来源明细中选一项短字段，帮助用户在展开前辨认同名记录。
+// 只在当前核准的来源明细中查找和区分记录。
 import { displayTime } from '../runs/displayTime.ts'
 import type { VerifiedEvidence } from '../runs/read.ts'
 
@@ -6,6 +6,14 @@ type Source = Pick<VerifiedEvidence['items'][number], 'label' | 'values'>
 type Heading = { label: string; detail?: string }
 
 const compact = (text: string) => text.trim().replace(/\s+/gu, ' ')
+
+/** 只匹配用户能读到的名称和字段。按展示时区查找，不让内部引用或平台地址参与匹配。 */
+export function sourceMatches({ label, values }: Source, query: string) {
+  const term = compact(query).toLowerCase()
+  const matches = (text: string) => compact(text).toLowerCase().includes(term)
+  return !term || matches(displayTime(label)) || values.some(({ name, value, origin }) =>
+    matches(name + ' ' + displayTime(value)) || (origin && matches(displayTime(origin))))
+}
 
 /** 336px 证据栏内约可排两行全角字。长文留给原详情，不截取片段当作区别。 */
 function fitsHeading(name: string, value: string) {

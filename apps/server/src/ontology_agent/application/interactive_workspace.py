@@ -1,9 +1,9 @@
 """把隔离演练的只读操作接入现有工作台。每次领取重开目录，图中不保存问题、提议或业务结果。"""
 
-from asyncio import CancelledError, current_task, sleep
+from asyncio import CancelledError, current_task, sleep, timeout
 from collections.abc import Awaitable, Callable, Mapping
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from random import uniform
 from secrets import token_urlsafe
 from typing import TYPE_CHECKING
@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 from ontology_agent.adapters.models.read_responses import ReadDispatch, TemporaryReadFailure, read_dispatch
 from ontology_agent.adapters.models.read_tools import ReadCall, ReadPacket
 from ontology_agent.adapters.platform import CatalogRef
+from ontology_agent.adapters.platform.discovery import read_time_left
 from ontology_agent.agent.graph.routing import Progress, ReadCycle, build_read_graph
 from ontology_agent.domain.selection import DefinitionRef
 from ontology_agent.ports.mentions import ModelBudgetExceeded
@@ -186,6 +187,11 @@ async def investigate(
     calls: tuple[ReadCall, ...] = ()
     failure = None
     report = None
+    time_left = read_time_left.get()
+    turn_start = None
+    shortest = float("inf")
+    closing = False
+    reserve = 2.0  # 留给原件核对和交付。
 
     def budget_current() -> bool:
         """一次独占领取内只认逐次扣减后的余额。不能在回调或退避期间重新填满。"""
@@ -199,7 +205,7 @@ async def investigate(
         nonlocal attempts
         if not budget_current() or grant.calls_left <= 0:
             raise ModelBudgetExceeded
-        final = attempts > 0 and (grant.calls_left == 1 or not sets.limits()[0])
+        final = attempts > 0 and (closing or grant.calls_left == 1 or not sets.limits()[0])
         packet = case.packet(final=final, last_read=not final and grant.calls_left == 2)
         if sets.check():
             raise PermissionError
@@ -236,14 +242,31 @@ async def investigate(
 
     async def reason(_: Progress) -> Progress:
         """只为已确认的临时传输故障另开尝试。工具执行、核验和平台调用均在重试范围外。"""
-        nonlocal calls, failure
+        nonlocal calls, failure, turn_start, shortest, closing
         try:
             for retry in range(proposals.retries + 1):
                 if sets.check():
                     return {"status": "stale"}
+                remaining = time_left() if time_left else None
+                if remaining is not None and turn_start is not None and not retry:
+                    # 一次长补查不代表整理已有结果也要这么久。能容纳本任务最快一轮时，
+                    # 仍可在原额度内单独交付，不能因上轮慢而直接失去建议与重点。
+                    elapsed = turn_start - remaining
+                    shortest = min(shortest, elapsed)
+                    if case.facts and remaining <= shortest + reserve:
+                        raise ModelBudgetExceeded
+                    closing = bool(case.facts) and remaining <= elapsed + reserve
+                turn_start = remaining
+                # 只截断本次模型等待。外部取消仍向上传播，实际过期仍由授权检查拦截。
+                guard = timeout(remaining - reserve if remaining is not None and case.facts else None)
                 try:
-                    calls = await propose(retry)
+                    async with guard:
+                        calls = await propose(retry)
                     break
+                except TimeoutError:
+                    if not guard.expired():
+                        raise
+                    raise ModelBudgetExceeded
                 except TemporaryReadFailure as exc:
                     if sets.check():
                         return {"status": "stale"}
@@ -257,6 +280,8 @@ async def investigate(
                     delay = max(uniform(0.5, 1.0) * 2**retry, exc.retry_after or 0.0)
                     if delay > 2.0:
                         raise
+                    if time_left and time_left() <= delay + (reserve if case.facts else 0):
+                        raise ModelBudgetExceeded
                     with observing_backoff(access, retry + 1):
                         await sleep(delay)
         except ModelBudgetExceeded:
@@ -303,7 +328,8 @@ async def investigate(
             return {"status": "continue"}
         result = case.finish(goal, pending is not None)
         if isinstance(result, GroupReport):
-            report = result
+            # 尚需补查时，模型可能已暂选部分结果。保留该选择和原件，但不能算完整交付。
+            report = replace(result, partial=True) if failure == "budget" else result
             return {"status": "answered"}
         if result in ("unresolved_type", "missing_input"):
             result = failure or ("workspace_ambiguity" if case.options else result)

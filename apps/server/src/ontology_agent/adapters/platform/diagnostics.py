@@ -43,7 +43,7 @@ class SdkCall(NamedTuple):
         if not self.responded:
             return not self.has_request_id and self.outcome in ("cancelled", "protocol", "invalidated")
         if self.operation == "list_tools":
-            return self.outcome in ("verified", "protocol", "contract", "invalid_cursor")
+            return self.outcome in ("verified", "protocol", "contract", "invalid_cursor", "invalidated")
         if not self.has_request_id:
             return self.outcome in ("protocol", "contract", "invalidated")
         return self.outcome != "cancelled"

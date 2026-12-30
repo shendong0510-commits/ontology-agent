@@ -1,11 +1,11 @@
 // 只读回答与行动共用核验条目和开合方式，公式、单位与限制均来自本次已核实的详情。
 import { ChevronRight, FileText } from 'lucide-react'
-import { useId, useLayoutEffect, useRef } from 'react'
+import { useId, useLayoutEffect, useRef, useState } from 'react'
 import { displayTime, observationLabel } from '../runs/displayTime'
 import type { Claim, VerifiedEvidence } from '../runs/read'
 import type { EvidenceSource } from '../decisions/contract'
 import { EvidenceFrame } from './EvidencePanel'
-import { sourceHeadings } from './distinctSources'
+import { sourceHeadings, sourceMatches } from './distinctSources'
 import { objectTemplate, platformObject } from './objectLinks'
 
 /** 引用序号由正文传入。切换或再次请求时立即卸载原记录，包括已展开的字段。 */
@@ -39,7 +39,7 @@ export function RunEvidence({ claim, number, data, issue, rehearsal, close, prep
             </span>
           </li>)}
         </ol>}
-        <EvidenceSources {...data} template={objectTemplate()} />
+        <EvidenceSources {...data} template={objectTemplate()} searchable={data.items.length >= 8} />
       </>}
     </div>
   </EvidenceFrame>
@@ -62,17 +62,30 @@ const originalOnly = new Set([
 ])
 
 /** 只读断言的来源没有额外单位和版本。行动的观察时间不代表平台实际提交时间。 */
-export function EvidenceSources({ items, formula, limitations, template }: {
+export function EvidenceSources({ items, formula, limitations, template, searchable }: {
   items: (EvidenceSource & { objectUrl?: string })[]; formula?: string; limitations?: string[]; template?: string
+  searchable?: boolean
 }) {
   const detailId = useId()
+  const [query, search] = useState('')
+  // 过滤时仍沿用整份详情的标题和位置，不能把第十笔重新编号为第一笔。
   const headings = sourceHeadings(items)
+  const matches = [...items.entries()].filter(([, item]) => !searchable || sourceMatches(item, query))
   return <>
     {formula && !originalOnly.has(formula) && <div className="equation">{displayTime(formula)}</div>}
     <section className="source-block">
       {/* 除原始记录外还可能有规则判断、核算及独立查空，不能把条目数当作对象数。 */}
-      <h4>核验条目 <span>{items.length}</span></h4>
-      {items.map((item, i) => <details key={item.ref} className="record" open={items.length === 1}>
+      <h4>核验条目 <span>{query.trim() && matches.length + ' / '}{items.length}</span></h4>
+      {searchable && <input type="search" className="source-search" aria-label="查找来源或字段" placeholder="查找来源或字段"
+        autoComplete="off" value={query} onChange={e => search(e.target.value)} onKeyDown={e => {
+          if (e.key === 'Escape' && query && !e.nativeEvent.isComposing) {
+            e.preventDefault()
+            e.stopPropagation()
+            search('')
+          }
+        }} />}
+      {!matches.length && <p className="process">没有匹配的核验条目。</p>}
+      {matches.map(([i, item]) => <details key={item.ref} className="record" open={matches.length === 1}>
         <summary aria-describedby={headings[i].detail && `${detailId}-${i}`}>
           {/* 同名来源也能按本次详情中的位置区分。序号只用于阅读，原件始终按引用定位。 */}
           {items.length === 1 ? <FileText size={16} />

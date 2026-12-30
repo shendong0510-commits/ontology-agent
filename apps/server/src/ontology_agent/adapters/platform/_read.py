@@ -87,16 +87,15 @@ def same_value(left: object, right: object) -> bool:
 def _reject(access: ReadAccess, name: str, body: dict) -> Never:
     """仅保留运行端能处理的固定分类。数据游标被拒时保留清单，重核权限由运行端负责。"""
     code, status, retry = body["code"], body["status"], body["retryable"]
+    if status in (401, 403):
+        invalidate(access, "unauthenticated" if status == 401 else "forbidden", retry)
+    if code == "snapshot_expired":
+        invalidate(access, "snapshot_expired", retry)
     if name in _DATA_TOOLS:
-        if status in (401, 403):
-            invalidate(access, "unauthenticated" if status == 401 else "forbidden", retry)
-        if code in ("snapshot_expired", "data_not_ready", "state_conflict"):
+        if code in ("data_not_ready", "state_conflict"):
             invalidate(access, code, retry)
         if code in ("invalid_cursor", "data_unavailable"):
             raise ReadFailure(code, retry)
-    # 目录还可能因旧发布超出读取期限而失效，不能再按旧发布派发。
-    if status in (401, 403) or code == "snapshot_expired":
-        invalidate(access, "invalidated", retry)
     if name in _VERSIONED_TOOLS and code == "state_conflict":
         # 平台核实原定义时发现当前发布或权限代次已变化。
         invalidate(access, "state_conflict", retry)
@@ -146,7 +145,7 @@ async def call(
         if valid_id:
             request_ids.append(request_id)
         # 等待期间可能已重列或撤权。仍记下请求标识，不交付迟到的内容。
-        if access.stop or access._directory is not directory:
+        if access.stop or access._expired() or access._directory is not directory:
             raise ReadFailure("invalidated")
         if name in _DATA_TOOLS and request_ids.count(request_id) > 1:
             invalidate(access)
@@ -181,6 +180,9 @@ async def call(
     except ReadFailure as error:
         # 已派发后原件变得不可用，调用依据失效。业务方仍收到原停因。
         timer.outcome = "invalidated" if error.stop == "unavailable" else error.stop
+        # 目录的具体失效原因只进受权诊断。定位和交付仍统一废弃整份目录与已有引用。
+        if name in _DIRECTORY_TOOLS and error.stop in ("unauthenticated", "forbidden", "snapshot_expired"):
+            raise ReadFailure("invalidated", error.retryable) from None
         raise
     finally:
         timer.store()

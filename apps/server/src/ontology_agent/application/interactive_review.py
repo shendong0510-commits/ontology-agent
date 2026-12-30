@@ -22,9 +22,9 @@ from .published_event import EventIntent
 from .read_result import Finding, ResultSelection, chain, comparison_operands
 
 
-def _selections(facts) -> str:
-    """把签发时的筛选、关联归属和展示列与原页分开登记。原始请求有效不代表可更换参与计算的子集。"""
-    selections = []
+def _selections(facts, follow_ups=()) -> str:
+    """登记筛选、关联归属、展示列及逐项跟进选择。未指定跟进对象时沿用原摘要。"""
+    selections = [follow_ups] if follow_ups else []
     for fact in facts:
         item = fact.result
         # 终点相同不表示起点相同。比较或计算回到原主体时，以其来源回执、全部实键和本次所选键共同复核。
@@ -86,10 +86,12 @@ class InteractiveReport(GroupReport):
     partial: bool
     selection: str
     prefix: str
+    # 依照交付顺序绑定结果及其中的（类型、实键）。空成员指该结果全组。
+    follow_ups: tuple = ()
     reason: str = field(default="delivered", init=False)
 
     @classmethod
-    def issue(cls, sets, catalog, facts, requested, focus, book, goal_id, resumed, *, partial):
+    def issue(cls, sets, catalog, facts, requested, focus, book, goal_id, resumed, *, partial, follow_ups=()):
         """先核全部依赖，再复制同一份对象图，保留共用祖先。模型的临时字段引用在此解析后即失效。"""
         session = sets.session
         rows = dict(zip(session.directory.refs, session.directory.items, strict=True))
@@ -122,12 +124,12 @@ class InteractiveReport(GroupReport):
         return deepcopy(cls(
             sets.access, goal_id, resumed, session.max_bytes, session.access.time_zone, tuple(session.details.values()),
             catalog, directory_signature(rows), sets.intent, tuple(sets.scope.context.items()), tuple(rights.items()),
-            facts, requested, targets, partial, _selections(facts), token_urlsafe(16),
+            facts, requested, targets, partial, _selections(facts, follow_ups), token_urlsafe(16), follow_ups,
         ))
 
     async def review_issued(self, session, issued, verify, current):
         """同一次复核按引用重取使用过的规则。不能以重跑函数替代历史回执。"""
-        if session.access.time_zone != self.zone or self.selection != _selections(self.facts):
+        if session.access.time_zone != self.zone or self.selection != _selections(self.facts, self.follow_ups):
             return 0
         rules = {}
         for fact in self.facts:

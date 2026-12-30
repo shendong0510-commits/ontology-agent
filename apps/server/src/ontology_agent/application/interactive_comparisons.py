@@ -6,7 +6,7 @@ from ontology_agent.agent.evidence.quantities import exact_sum
 from .derive_compare import _parts
 from .derive_facts import Evaluated, Measured
 from .interactive_values import (
-    Record, Statement, SubjectTitles, _basis, cells, duration_unit, relation, show_measure, show_rule,
+    Record, Statement, SubjectTitles, _basis, cells, comparison_value, duration_unit, relation, show_measure, show_rule,
     shown, sources, stamp, subject, visible,
 )
 from .object_sets import ObjectSet
@@ -71,13 +71,19 @@ def _operand(report, fact, field, *, op, instant, titles):
             else:
                 proof = _basis(report, fact, node, row)
             proof = (*proof, *titles.evidence(node, row))
-            # 同一主体的两端只列自己的值，避免把另一列当成额外条件再次列出。
-            heading = f"{via} {title}"
             own = keys == ((node.owner.detail.ref, row.key),)
+            if op == "equal":
+                # 比较对象身份时只能借已核的业务称呼。比较属性时，不能拿对象名顶替不可展示的原值。
+                if not field or field == node.owner.primary_key:
+                    return f"{via} {title}", proof
+                text = comparison_value(report, fact, node, row, field)
+                name = label if own else f"{via}的{label}"
+                return f"{name} {text}" if text else name, proof
+            heading = f"{via} {title}"
             if instant or field in visible(report, fact, node):
-                owner = "" if own and (instant or op == "equal") else heading + " 的"
+                owner = "" if own and instant else heading + " 的"
                 heading = f"{owner}{label} {shown(report, field, row.properties)}"
-            if instant or op == "equal":
+            if instant:
                 return heading, proof
         # 共享量的快照决定可用范围。两侧正文只带相关时点，限定和全列保留在依据。
         if op == "coverage":
@@ -165,16 +171,16 @@ def show_comparison(report, fact, *, titles=None):
             yield Statement(gap + "，".join(parts) + "。", tuple(proof), "仅比较来源和单位相符的记录。", gap, targets)
             continue
         unit = duration_unit(item.unit or "")
-        lead, fields, named_sources = "", (), ()
+        lead, fields, named_sources, highlight = "", (), (), None
         value = item.value
         if data.op == "equal":
             status = "一致" if value else "不同"
-            text = f"{prefix}{parts[0]} 与 {parts[1]} {status}。"
-            # 对账键的值只在两侧原件中展开。沿用共同主体的称呼，不从多个操作数里任选一个替换。
-            if all(isinstance(c, DefinitionDetail) for c in fact.operands):
-                labels = "与".join(side[1] for side in sides)
-                fields = (("核对项", labels), ("结果", status))
-                text = prefix + labels + status + "。"
+            # 不假定两项的时间顺序。用发布标签将真实值与各自一侧配对，在多行表中也保留它们。
+            labels = "与".join(side[1] for side in sides)
+            pair = " 与 ".join(parts)
+            fields = (("核对项", pair), ("结果", status))
+            highlight = ("核对项", labels)
+            text = f"{prefix}{pair} {status}。"
             formula = "逐笔核对同一来源下的两项记录。"
             proof.append(Record((title or "逐项核对") + " · " + status, pairs, formula, targets))
             compared.extend(proof)
@@ -228,8 +234,9 @@ def show_comparison(report, fact, *, titles=None):
                 lead = text
             text += "，".join(parts) + "。"
             proof.append(Record((title or "本组") + " · 核算", pairs, formula, targets))
+            highlight = fields[0]
         line = Statement(text, tuple(dict.fromkeys(proof)), formula, subjects=targets,
-                         title=title, fields=fields, lead=lead or text, named_sources=named_sources)
+                         title=title, fields=fields, lead=lead or text, named_sources=named_sources, highlight=highlight)
         if data.op == "equal" and value is True and len(data.items) > 1:
             same.append(line)
         else:

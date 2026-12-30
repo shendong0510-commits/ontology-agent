@@ -15,9 +15,20 @@
 
 普通问答按只读方式执行，模型提议与服务端取证核验分为两层。
 
-1. **模型提议与出站审查** 通过 [`read_responses.py`](../apps/server/src/ontology_agent/adapters/models/read_responses.py) 的 `ResponsesReads` 和 [`read_tools.py`](../apps/server/src/ontology_agent/adapters/models/read_tools.py) 的 `ReadPacket` 调用外部模型时，发给模型的内容除业务问题与可见定义投影外，还可能带有服务端脱敏后的逐轮查证反馈 `ReadPacket.feedback`（匿名量值、时刻、计数或状态摘要）以及续问锚点 `ReadPacket.anchors`。每次出站字节都经过 `authorize(bytes)` 审查。模型只产出结构化的查询与路径建议，原始业务文本、记录编号与用户平台令牌留在服务端本地。
+1. **模型提议与出站审查** 通过 [`read_responses.py`](../apps/server/src/ontology_agent/adapters/models/read_responses.py) 的 `ResponsesReads` 和 [`read_tools.py`](../apps/server/src/ontology_agent/adapters/models/read_tools.py) 的 `ReadPacket` 调用外部模型时，发给模型的内容除业务问题与可见定义投影外，还可能带有服务端脱敏后的逐轮查证反馈 `ReadPacket.feedback`（匿名量值、时刻、计数或状态摘要）以及续问锚点 `ReadPacket.anchors`。每次出站字节都经过 `authorize(bytes)` 审查。模型可以组合查询、选择结果和跟进对象。记录原文、内部标识与平台令牌留在服务端。
 2. **服务端按用户权限调 MCP** [`connected_workspace.py`](../apps/server/src/ontology_agent/bootstrap/connected_workspace.py) 的 `create_connected_workspace` 结合 [`transport.py`](../apps/server/src/ontology_agent/adapters/platform/transport.py) 的 `open_read_access`，由服务端持有当前用户短期令牌连接平台 `/mcp` 端点，非回环地址要求 HTTPS。连接前校验本体标识、应用名、发布号、协议标识与允许的只读工具契约，每次查询都在当前用户获准的本体范围内执行。
 3. **程序校验结果并按需追查** [`interactive_workspace.py`](../apps/server/src/ontology_agent/application/interactive_workspace.py) 的 `investigate` 与 LangGraph 图 [`routing.py`](../apps/server/src/ontology_agent/agent/graph/routing.py) 里的 `ReadCycle`（`reason`、`execute`、`verify`）循环推进取证，服务端经 [`claim_verification.py`](../apps/server/src/ontology_agent/agent/delivery/claim_verification.py) 的 `present` 校验权限、口径与数值。当证据尚缺且额度有余时，服务端继续发起下一轮受控查询。模型草稿与核验数值不一致时以服务端核验结果为准，最终页面分开展示已完成查询的「核对过程」与可查看原始记录的「证据追溯」。
+
+### 对接交互式取证
+
+交互工具协议 v15 在同一轮 `deliver` 中增加 `follow_ups`。每项的 `ref` 指向已选择的结果，`items` 只能引用该结果向模型展示过的匿名成员。空成员数组表示该结果整组。选择只影响建议对象，计算和排序仍以已核范围为准。旧提议可省略该字段。接入方如有独立的出站校验，请同步核对工具声明和两项布尔反馈。
+
+- `truncated` 表示匿名摘要只展示了部分内容。比如 100 笔只展示前 64 笔，服务端仍按实际核实的范围计算。
+- `needs_label` 提示部分记录缺少可读称呼。模型可以沿获准的关系补查，名称由服务端从本次查到的记录填入。
+
+`create_connected_workspace` 接入 `InteractiveReads` 时默认领取时限为 480 秒。可用 `lease_seconds` 显式设置时限。若能保证从每次领取起有一段固定的只读有效期，可传 `read_window_seconds` 进一步收紧。剩余时间不足时，服务端可先交付已核实的部分。时限不会延长凭据有效期。
+
+开启进度后，交互入口默认区分普通读取、核算、规则和比较。兼容旧页面时可设 `detailed_progress=False`。用户展开“核对过程”查看本轮做过的操作，再从结论打开当前有权查看的原件。
 
 ## 启用受控行动
 

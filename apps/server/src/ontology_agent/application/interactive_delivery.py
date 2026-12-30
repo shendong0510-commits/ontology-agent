@@ -85,13 +85,14 @@ def _summary(facts):
         return summary, [claim["claimId"]]
     if any("row" not in item for _, item in related):
         return "", []
-    if first.group == "checks" and len({line.title for line, _ in related}) == 1:
-        pairs = [line.fields[:2] for line, _ in related]
-        statuses = {status[1] for _, status in pairs}
-        if len(statuses) == 1:
-            labels = "、".join(dict.fromkeys(label[1] for label, _ in pairs))
-            return f"{first.title}，{labels}均{pairs[0][1][1]}。", [item["claimId"] for _, item in related]
     first_values = [line.highlight or line.fields[0] for line, _ in related]
+    if first.group == "checks":
+        statuses = {line.fields[1][1] for line, _ in related}
+        if len(statuses) == 1 and len({line.title for line, _ in related}) == 1:
+            labels = "、".join(dict.fromkeys(value for _, value in first_values))
+            return f"{first.title}，{labels}均{statuses.pop()}。", [item["claimId"] for _, item in related]
+        # 跨主体的核对项可能相同、判断却不同。保留逐行对照，不把列名汇总成结果。
+        return "", []
     labels = {name for name, _ in first_values}
     if len(labels) != 1:
         return "", []
@@ -103,10 +104,12 @@ def _summary(facts):
     owner = first.title + "，" if len({line.title for line, _ in related}) == 1 else ""
     grouped = first.group.startswith("totals-")
     if len(set(first_values)) == 1:
+        # 相同结果只报一次。分组名说明合计的范围，普通明细的逐笔称呼留在表内。
         subjects = "、".join(line.title for line, _ in related) if grouped else f"{owner}{n} 笔记录"
         return f"{subjects}的{label}均为{first_values[0][1]}。", refs
-    if grouped:
-        values = "、".join(f"{line.title} {line.fields[0][1]}" for line, _ in related)
+    if grouped or any(line.highlight for line, _ in related):
+        # 表格首列可能是带布尔方向的时长，按已核摘要量与同一笔主体配对，不重新读数或汇总。
+        values = "、".join(f"{line.title} {value}" for (line, _), (_, value) in zip(related, first_values))
         return f"{label}为{values}。", refs
     values = "、".join(value for _, value in first_values)
     return f"{owner}{n} 笔记录的{label}分别为{values}。", refs

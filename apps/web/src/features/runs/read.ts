@@ -282,9 +282,9 @@ export const sameOrigin = {
   mode: 'same-origin', redirect: 'error', cache: 'no-store', credentials: 'omit', referrerPolicy: 'no-referrer',
 } as const
 
-// 两种任务连续可见时，间隔都合计 193 秒。达到上限只暂停自动读取，任务状态仍由服务端决定。
+// 连续可见时，行动间隔合计 193 秒，只读合计 509 秒，覆盖默认 480 秒运行期。达到上限仅暂停刷新。
 export const maxChecks = 40
-export const maxReadChecks = 97
+export const maxReadChecks = 120
 
 /** 行动沿用较长间隔，避免加快预检与提交查证期间的快照复核。 */
 export function scheduleCheck(completed: number, check: (attempt: number) => void, page = document) {
@@ -297,7 +297,8 @@ export function scheduleCheck(completed: number, check: (attempt: number) => voi
 export function scheduleReadCheck(status: Run['status'] | undefined, completed: number,
   check: (attempt: number) => void, page = document) {
   if (status !== 'running' || completed >= maxReadChecks) return
-  return scheduleVisible(completed, completed === 0 ? 1000 : 2000, check, page)
+  const delay = completed === 0 ? 1000 : completed < 30 ? 2000 : 5000
+  return scheduleVisible(completed, delay, check, page)
 }
 
 /** 隐藏时暂停，重新可见时按原次数立即核对。发起前先撤掉定时器和监听，避免慢请求被重复触发。 */

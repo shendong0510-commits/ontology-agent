@@ -13,6 +13,7 @@ from threading import Lock
 from time import monotonic
 
 from ontology_agent.adapters.models.protocol import CONNECTED_VERSIONS
+from ontology_agent.adapters.platform.discovery import read_time_left
 from ontology_agent.domain.event_window import EventReviewCutoff, event_instant
 
 from .adaptive_reads import PropertySelector, SelectionGrant, _preflight, _run_intake
@@ -221,9 +222,6 @@ class _Store:
         self, scope: WorkspaceScope | None, progress: bool, diagnose: Diagnose | None, lease_seconds: float,
         *, interactive: bool = False, detailed_progress: bool = False, profiles: WorkspaceProfiles | None = None,
     ):
-        # 截止点与单调时钟共用浮点秒。过大的整数也要在启动时拒绝，避免领取后才溢出。
-        if type(lease_seconds) not in (int, float) or not 0 < lease_seconds <= float_info.max:
-            raise ValueError("工作台领取时限必须是有限的正秒数")
         self._lease_seconds = lease_seconds
         self.scope = scope
         self._progress = progress
@@ -540,7 +538,7 @@ class _Store:
         self, claim: StartClaim,
     ) -> tuple[
         bool, _Pending | None, bool | str | RelatedSelection | None, ScopeGrant | None, WorkspaceProfile | None,
-        RunPrincipal, str | None,
+        RunPrincipal, str | None, float,
     ] | None:
         """按本次领取识别首问或补答，不能依据访问中传来的问题文字分流。"""
         with self._lock:
@@ -552,7 +550,7 @@ class _Store:
             # 首问时无选择权限不发题。允许提问也不能免去后续每次展示和提交的核权。
             eligible = work.principal.can_read is True and work.principal.can_answer is True
             return (eligible and work.receipt is None, work.run.pending, work.accepted, work.scope_grant,
-                    work.run.profile, work.principal, work.run.parent_run_id)
+                    work.run.profile, work.principal, work.run.parent_run_id, work.deadline)
 
     def begin_read(self, claim: StartClaim, item: _Pending, selection: RelatedSelection | None = None) -> bool:
         """重核选择或改写许可后登记派发。此后即使结果未知，也不重领这次读取。"""
@@ -627,7 +625,16 @@ class PropertyWorkspace:
         diagnose: Diagnose | None = None,
         show_question: Callable[[DeliveryAccess], bool] | None = None,
         lease_seconds: float = DEFAULT_LEASE_SECONDS,
+        read_window_seconds: float | None = None,
     ):
+        # 两个上限都从领取开始。先分别校验再取较短者，避免错误配置被另一个上限掩盖。
+        limits = (lease_seconds,)
+        if read_window_seconds is not None:
+            if interactive is None:
+                raise ValueError("只有交互式只读任务可指定平台读取窗口")
+            limits += (read_window_seconds,)
+        if any(type(n) not in (int, float) or not 0 < n <= float_info.max for n in limits):
+            raise ValueError("工作台领取时限与平台读取窗口必须是有限的正秒数")
         if type(progress) is not bool or diagnose is not None and not callable(diagnose):
             raise ValueError("进展或独立排查授权配置无效")
         if type(detailed_progress) is not bool or detailed_progress and not progress:
@@ -668,7 +675,7 @@ class PropertyWorkspace:
             return self._store.questions(run) if show_question(run.access) is True else None
 
         self._store = _Store(
-            scope, progress, diagnose, lease_seconds, interactive=interactive is not None,
+            scope, progress, diagnose, min(limits), interactive=interactive is not None,
             detailed_progress=detailed_progress, profiles=interactive.profiles if interactive else None,
         )
         self.creation = RunCreation(
@@ -964,13 +971,17 @@ class PropertyWorkspace:
         except (Exception, CancelledError):
             observed = None
         token = execution.set(observed)
+        window = None
         try:
             question = EventQuestion.prepare(original, created_at=claim.created_at)
             command = self._store.command(claim)
             if command is None or question is None:
                 self._store.finish(claim, PropertyReport(access, "rejected"))
                 return True
-            can_ask, pending, accepted, scope_grant, profile, principal, parent_id = command
+            can_ask, pending, accepted, scope_grant, profile, principal, parent_id, deadline = command
+            if self._interactive:
+                # 工具发现、分页读取与下一轮提议共用同一单调截止点。进展和排查均可关闭。
+                window = read_time_left.set(lambda: deadline - monotonic())
             if not current():
                 self._store.finish(claim, PropertyReport(access, "rejected"))
                 return True
@@ -1118,5 +1129,7 @@ class PropertyWorkspace:
         except Exception:
             self._store.fail(claim)
         finally:
+            if window is not None:
+                read_time_left.reset(window)
             execution.reset(token)
         return True

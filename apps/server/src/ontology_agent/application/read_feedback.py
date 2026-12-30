@@ -1,18 +1,23 @@
-"""把一轮实查结果投影给模型。显示名称、真实键和原件只在服务端参与交付。"""
+"""把一轮实查结果投影给模型，按已披露成员反查跟进对象。名称、真实键和原件只留在服务端。"""
 
 from decimal import Decimal
+from types import SimpleNamespace
 
 from ontology_agent.adapters.models.read_tools import ReadView, _anonymous_value
 from ontology_agent.agent.evidence.anchored_quantity import QuantityGap
 from ontology_agent.domain.selection import DefinitionRef
 
 from .derive_facts import Compared, Evaluated, Measured
+from .interactive_titles import subject
+from .interactive_values import SubjectTitles
 from .object_sets import Key, ObjectSet
 from .read_catalog import ReadCatalog
 from .read_result import Finding, chain, column_key
 
 
 _MEMBER_LIMIT = 64
+_LINK_LIMIT = 96
+_VALUE_LIMIT = 128
 
 
 def feedback_gap(reason: str) -> str:
@@ -50,9 +55,21 @@ class Projection:
     def _id(self, owner, key) -> str:
         return self._labels.setdefault((owner.detail.ref, key), f"r{len(self._labels) + 1}")
 
-    def disclose(self) -> None:
-        """只有上一轮已经发给模型的成员才可指定。不能猜测同批稍早操作将签发的行号。"""
-        self._visible.update(self._members)
+    def disclose(self, feedback, facts: dict[str, Finding], *, intent, zone, catalog) -> None:
+        """按同批已核原件判断能否称呼对象。只补本轮新摘要，不回写已发出的消息前缀。"""
+        fresh = self._members.keys() - self._visible
+        if not fresh:
+            return
+        # 与交付共用名称、列权及关联核验。只外发是否缺名，父任务的原值不参与判断。
+        titles = SubjectTitles(SimpleNamespace(facts=tuple(facts.values()), intent=intent, zone=zone, catalog=catalog))
+        for row in feedback:
+            for layer in (row, *row.get("origins", ())):
+                handle = layer.get("handle")
+                if handle in fresh:
+                    node = facts[handle].original
+                    if any(not titles.named(node, r) for r in node.rows[:len(layer["members"])]):
+                        layer["needs_label"] = True
+        self._visible.update(fresh)
 
     def includes(self, handle: str, items: list[str]) -> bool:
         """纠错候选和执行使用同一批已披露的成员。"""
@@ -63,6 +80,28 @@ class Projection:
         if not self.includes(handle, items):
             raise QuantityGap("invalid_items")
         return tuple(key for label, key in self._members[handle].items() if label in items)
+
+    def follow_ups(self, options, requested: dict[str, Finding], mapping: dict[str, str]) -> tuple:
+        """只按所选结果自己的已披露成员绑定跟进对象。显式空数组才允许整组，猜错行号不能扩大范围。"""
+        if type(options) is not list:
+            return ()
+        whole, selected = set(), {}
+        for option in options:
+            if (type(option) is not dict or option.keys() != {"ref", "items"}
+                    or type(option["ref"]) is not str or type(option["items"]) is not list):
+                continue
+            ref = mapping.get(option["ref"], option["ref"])
+            if ref not in requested:
+                continue
+            if not option["items"]:
+                whole.add(ref)
+            elif ref in self._visible:
+                members = self._members[ref]
+                for item in option["items"]:
+                    if type(item) is str and item in members:
+                        target = subject(requested[ref].original, members[item])
+                        selected.setdefault(ref, {})[target] = None
+        return tuple((h, () if h in whole else tuple(selected[h])) for h in requested if h in whole or h in selected)
 
     def _show_members(self, fact: Finding) -> list[str]:
         """同一实键沿用匿名号，但可选的行按引用独立登记，不能借其他层的行号绕过摘要截取。"""
@@ -183,22 +222,25 @@ class Projection:
 
         data["count"] = count
         source = fact.original
+        truncated = len(pairs) > _LINK_LIMIT or len(cells) > _VALUE_LIMIT
         if source:
             incomplete |= source.has_unknown
         if source and source.keys:
             data["members"] = self._show_members(fact)
-            incomplete |= len(source.rows) > _MEMBER_LIMIT
+            truncated |= len(source.rows) > _MEMBER_LIMIT
         if origins:
             data["origins"] = [
                 dict(handle=f.handle, owner=self.book.ids[f.subject], members=self._show_members(f))
                 for f in origins
             ]
-            incomplete |= any(len(f.result.rows) > _MEMBER_LIMIT for f in origins)
+            truncated |= any(len(f.result.rows) > _MEMBER_LIMIT for f in origins)
         if pairs:
-            data["links"] = list(pairs)[:96]
+            data["links"] = list(pairs)[:_LINK_LIMIT]
         if cells:
-            data["values"] = cells[:128]
-        if incomplete or len(pairs) > 96 or len(cells) > 128:
+            data["values"] = cells[:_VALUE_LIMIT]
+        if truncated:
+            data["truncated"] = True
+        if incomplete:
             data.update(status="partial", gap="incomplete")
         elif not count and not cells:
             data["status"] = "empty"

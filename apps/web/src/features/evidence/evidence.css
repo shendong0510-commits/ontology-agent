@@ -49,6 +49,10 @@
 .run-evidence .equation { font-size:1rem; line-height:1.65; font-weight:500; word-spacing:normal; }
 .run-evidence .record > summary svg:last-child { flex:none; margin-left:auto; }
 .run-evidence .record > summary:focus-visible { outline-offset:-2px; }
+.run-evidence .source-search {
+  width:100%; margin:0 0 12px; padding:6px 10px; border:1px solid var(--edge); border-radius:7px;
+  font-size:.86rem; background:white;
+}
 .record-position { flex:none; min-width:16px; text-align:center; font-size:.81rem; color:var(--dim); }
 .record-detail { display:block; font-size:.81rem; color:var(--dim); }
 .record-ref { margin-bottom:10px; }

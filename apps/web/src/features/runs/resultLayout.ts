@@ -4,18 +4,21 @@ import { resultGroups, type Claim, type visibleRun } from './read.ts'
 type Run = ReturnType<typeof visibleRun>
 export type Citation = ReturnType<typeof resultGroups>[number]['shown'][number]
 
-/** 同组字段按首次出现排列，缺列留空，不能把下一格的值错配给这一列。 */
+/** 同组字段按首次出现排列。窄列放不下的长文另排，保留同列其他行的短值及原引用。 */
 function table(entries: Citation[]) {
   const columns = new Set<string>()
   const rows = entries.map(entry => {
     // 没有结构化行的句子各自成组，只有同组的多条事实会进入这里。
     const { subject, fields } = entry.claim.row!
     const values = new Map<string, string>()
+    const notes = new Map<string, string>()
     for (const { name, value } of fields) {
       columns.add(name)
-      values.set(name, value)
+      // 760px 阅读列的一行约 48 个全角字。只按排版长度分流，不截句或解释字段语义。
+      if (value.length > 48) notes.set(name, value)
+      else values.set(name, value)
     }
-    return { entry, subject, values }
+    return { entry, subject, values, notes }
   })
   return { columns: [...columns], rows }
 }
@@ -51,6 +54,7 @@ export function resultLayout(run: Run) {
       if (entry.claim.role !== 'unresolved' && refs.includes(entry) && entry.claim.text === goal.summary) continue
       facts.push(entry)
     }
-    return { goal, refs, facts, advice, sources }
+    const notes = facts.flatMap(fact => 'claim' in fact ? [] : fact.rows.filter(row => row.notes.size))
+    return { goal, refs, facts, advice, sources, notes }
   })
 }

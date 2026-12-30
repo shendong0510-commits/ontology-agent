@@ -122,6 +122,8 @@ class Investigation:
         self._issued = None
         self.requested: tuple[str, ...] = ()
         self.focus: tuple[str, ...] = ()
+        self.follow_ups: tuple = ()
+        self._partial = False
         self._projection = Projection(book)
         self._seen = set()
         self._next = 1
@@ -172,7 +174,8 @@ class Investigation:
         # 主号可在同批预引用。上游层号只有实际回传后才可用于取数、计算和交付。
         self.facts.update(self._pending_origins)
         self._pending_origins.clear()
-        self._projection.disclose()
+        self._projection.disclose(self.feedback, self.facts, intent=self.sets.intent,
+                                  zone=self.sets.session.access.time_zone, catalog=self.derive.catalog)
         self._issued = len(self.feedback), self._view
         return ReadPacket(self.question, self._view, tuple(self.feedback), final, self._starts(),
                           inspectable=more, deadline_inclusive=self.book.deadline_inclusive, last_read=last_read,
@@ -627,13 +630,21 @@ class Investigation:
         self.done = True
         return True
 
-    def _complete(self, args) -> bool:
+    def _complete(self, args, mapping, *, partial: bool) -> bool:
         """模型只决定采用哪些依据。数值、文本和来源从这些原件生成。"""
-        requested = tuple(dict.fromkeys(args["refs"]))
+        requested = tuple(dict.fromkeys(mapping.get(t, t) for t in args["refs"]))
         if not requested or not all(t in self.facts for t in requested):
             return False
         self.requested = requested
+        self._partial = partial
         focus = dict.fromkeys(args.get("focus", ()))
+        options = args.get("follow_ups", [])
+        self.follow_ups = self._projection.follow_ups(options, {h: self.facts[h] for h in requested}, mapping)
+        if self.follow_ups:
+            focus.setdefault("follow_up")
+        elif options:
+            # 旧提议或明确空计划沿用默认建议。点选全无效时，不能退回给所有人建议。
+            focus.pop("follow_up", None)
         # 全选可见属性没有区分主次，按普通业务列展示。保留用户关心的判断输出和建议。
         properties = {ref for ref in self._view.ids if ref.startswith("p")}
         if len(properties) > 1 and properties <= focus.keys():
@@ -694,10 +705,10 @@ class Investigation:
                     if key in args:
                         args[key] = mapping.get(args[key], args[key])
                 if name in ("deliver", "clarify"):
-                    refs = [mapping.get(i, i) for i in args["refs"]]
-                    if name == "clarify" and self._ask(refs):
+                    if name == "clarify" and self._ask(args["refs"]):
                         return
-                    if name == "deliver" and (not failures or self._final) and self._complete(dict(args, refs=refs)):
+                    # 同批失败的操作不占实际号。引用失败槽位仍须改选，其他结果可以带缺口交付。
+                    if name == "deliver" and self._complete(args, mapping, partial=failures):
                         return
                     self.feedback.append(dict(tool=name, status="invalid", gap="missing_source"))
                     continue
@@ -772,5 +783,5 @@ class Investigation:
             return "missing_input" if self.options else "unresolved_type"
         return InteractiveReport.issue(
             self.sets, self.derive.catalog, relied_on(self.facts, selected), selected, self.focus,
-            self.book, goal_id, resumed, partial=not self.requested,
+            self.book, goal_id, resumed, partial=not self.requested or self._partial, follow_ups=self.follow_ups,
         )

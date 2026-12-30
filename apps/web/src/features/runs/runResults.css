@@ -1,5 +1,6 @@
 /* 真实任务沿用原型的脚注与灰线表格。表格只在自己的阅读列内横向滚动。 */
 .run-result + .run-result { margin-top:28px; }
+.run-result,.run-result .source-index summary,.run-result .fact-note,.run-result .result-advice h3 { scroll-margin-top:12px; }
 .run-result .result-summary .inline-claim,
 .run-result > .claim-line:first-child .inline-claim,
 .run-result > h2 + .claim-line .inline-claim { font-weight:600; }
@@ -12,12 +13,25 @@
 .run-result .fact-scroll .breakdown tr > * {
   min-width:5.5rem; padding-block:8px; white-space:pre-wrap; overflow-wrap:anywhere; text-wrap:pretty;
 }
-.run-result .breakdown tr > :first-child { min-width:4.25rem; width:auto; }
+.run-result .breakdown tr > :first-child { min-width:7.5rem; width:auto; }
 .run-result .breakdown .row-claim { white-space:pre-wrap; max-width:100%; overflow-wrap:anywhere; }
 /* 首列按钮的伪元素覆盖整行，序号仍能单独接收悬停。焦点框收在行内以免被滚动区裁掉。 */
 .run-result .row-claim sup { position:relative; z-index:1; }
 .run-result .row-claim:focus-visible { outline:0; }
 .run-result .row-claim:focus-visible::after { outline:2px solid var(--focus); outline-offset:-2px; }
+/* 单元格跳转独立于整行的原件入口，正文仍能直接读到每笔全文。 */
+.run-result .note-link {
+  position:relative; z-index:1; color:var(--dim); font-weight:400;
+  text-decoration:underline; text-underline-offset:4px; text-decoration-color:var(--edge);
+}
+.run-result .breakdown .note-link::after { content:none; }
+.run-result .result-summary .note-link { margin-left:10px; font-size:.87rem; white-space:nowrap; }
+.run-result .note-link:hover { color:var(--ink); text-decoration-color:currentColor; }
+.run-result .fact-note { margin-top:18px; font-size:.915rem; }
+.run-result .fact-note h3 { font-size:.94rem; margin-bottom:4px; }
+.run-result .fact-note h3 button { font-weight:600; }
+.run-result .fact-note p + p { margin-top:5px; }
+.run-result .fact-note p span { margin-right:10px; color:var(--dim); }
 .run-result .result-advice { margin-top:18px; }
 .run-result .result-advice h3 { font-size:.94rem; font-weight:600; }
 .run-result .result-advice ul { padding:4px 0 0 1.2em; }

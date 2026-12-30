@@ -36,6 +36,10 @@ if TYPE_CHECKING:
     from ontology_agent.application.path_plan import PathPolicy
 
 
+_DEFAULT = sentinel("_DEFAULT")
+INTERACTIVE_LEASE_SECONDS = 480
+
+
 @dataclass(frozen=True, repr=False, kw_only=True)
 class WorkspacePolicy:
     """受信应用核准的本次发布、提议范围和任务总额。小表与目录分别限字节，确认不重置余量。"""
@@ -98,16 +102,18 @@ def create_connected_workspace(
     review_requests: int = 8,
     guide_demo: bool = False,
     progress: bool = True,
-    detailed_progress: bool = False,
+    detailed_progress: bool | _DEFAULT = _DEFAULT,
     diagnose: Diagnose | None = None,
     show_question: Callable[[DeliveryAccess], bool] | None = None,
-    lease_seconds: float = DEFAULT_LEASE_SECONDS,
+    lease_seconds: float | _DEFAULT = _DEFAULT,
+    read_window_seconds: float | None = None,
 ) -> PropertyWorkspace:
     """执行工厂可声明关键字 trace。诊断和快照中的原问、改写分别显式启用并逐次核权。
 
     交互式只读自带首问引导。离线演示可用 guide_demo 显式启用，冻结的旧入口默认不变。
-    兼容增强进展的页面可在 progress 开启时另启 detailed_progress，无需授权技术采集。
-    lease_seconds 限制一次领取的总时长，单次网络超时和任务额度仍独立生效。
+    交互式入口开启进展时默认附活动和耗时，可用 detailed_progress=False 关闭，技术采集仍需独立授权。
+    每次领取默认给交互式取证 480 秒，旧入口 60 秒。若服务端已知从领取起有效的只读窗口，可用
+    read_window_seconds 再收紧交互式时限。单次网络超时和任务额度仍独立生效。
     """
     if (
         not all(map(callable, (authenticate, visible, authorize, open_read, policy, review)))
@@ -116,6 +122,10 @@ def create_connected_workspace(
         raise ValueError("工作台授权或只读访问配置不完整")
     # 服务端在创建工作台时确定唯一协议。输入、模型失败和补答均不能切换。
     interactive = proposals if isinstance(proposals, InteractiveReads) else None
+    if lease_seconds is _DEFAULT:
+        lease_seconds = INTERACTIVE_LEASE_SECONDS if interactive else DEFAULT_LEASE_SECONDS
+    if detailed_progress is _DEFAULT:
+        detailed_progress = progress and interactive is not None
     # 启动时一次判断能力，不用捕获调用异常再领第二份委托。
     try:
         parameter = signature(open_read).parameters.get("trace")
@@ -281,5 +291,5 @@ def create_connected_workspace(
         guide_policy=guide_allowed if interactive or guide_demo is True else None,
         background=background, value_policy=value_policy, path_policy=path_policy,
         progress=progress, detailed_progress=detailed_progress, diagnose=diagnose,
-        show_question=show_question, lease_seconds=lease_seconds,
+        show_question=show_question, lease_seconds=lease_seconds, read_window_seconds=read_window_seconds,
     )

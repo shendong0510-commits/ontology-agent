@@ -66,6 +66,12 @@
 .run-progress summary { min-height:28px; }
 .run-progress details[open] .current-step,.run-progress details:not([open]) .history-title { display:none; }
 .run-progress .model-snapshot { margin-top:6px; font-size:.79rem; overflow-wrap:anywhere; }
+.run-progress .read-methods { margin:8px 0 4px; color:var(--ink); text-wrap:pretty; }
+.run-progress .previous-steps { min-height:28px; gap:4px; }
+.run-progress .previous-steps[aria-expanded=true] svg { transform:rotate(90deg); }
+.run-progress .result-links { display:flex; align-items:center; gap:16px; color:var(--dim); }
+.run-progress .result-links button { min-height:30px; text-decoration:underline; text-underline-offset:4px; text-decoration-color:var(--edge); }
+.run-progress button:hover { color:var(--ink); text-decoration-color:currentColor; }
 /* 整组步骤共用耗时列。不到 0.1 秒时保留灰条的位置，不画虚假的长度。 */
 .run-progress .steps {
   display:grid; grid-template-columns:17px minmax(0,1fr) max-content; column-gap:9px;

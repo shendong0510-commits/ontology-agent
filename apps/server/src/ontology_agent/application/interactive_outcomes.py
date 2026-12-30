@@ -11,7 +11,7 @@ from ontology_agent.domain.selection import DefinitionRef
 
 from .derive_facts import Compared, Evaluated, Measured
 from .gap_reads import needs_check
-from .interactive_breakdown import Parts
+from .interactive_breakdown import Parts, location
 from .interactive_comparisons import _amount, show_comparison
 from .interactive_values import (
     Statement, SubjectTitles, business_columns, cells, focused_labels, identity, lineage, link_origin, relation, role_of,
@@ -51,6 +51,7 @@ class Outcome:
     primary: Statement | None = None
     contacts: dict = field(default_factory=dict)
     statuses: dict = field(default_factory=dict)
+    locations: dict = field(default_factory=dict)
     deadlines: dict = field(default_factory=dict)
     missing: list = field(default_factory=list)
     parts: Parts | None = None
@@ -183,9 +184,13 @@ class Outcome:
                     continue
             pair = (doc["name"], shown(report, col, row.properties))
             fields.append(pair)
+            if active and follow and not role:
+                if place := location(node, col, row.properties.get(column_key(col))):
+                    self.locations[place] = None
             if pointed:
                 self.focused[pair] = report.focus.index(ref)
             elif active and (own and role in ("quantity", "status") or not role and not doc.get("filterable")
+                             or role == "status" and isinstance(self.fact.result, Compared) and self.fact.result.op == "equal"
                              or self.fact.selection and ref in report.focus and role in ("plannedTime", "deadline")):
                 self.highlights[index, col.ref] = pair
         if active and follow and not own and not labels and not labeled and name != self.line.title and (
@@ -471,7 +476,7 @@ def _rule_times(outcome, item):
     return (item["inputs"][related.left]["value"], roles[related.left], roles[related.right])
 
 
-def _step(report, outcome):
+def _step(report, outcome, members=()):
     """只根据该笔已核事实提出下一步，不能把未核数量写成确定差额或已分配量。"""
     fact, line = outcome.fact, outcome.line
     data = fact.result
@@ -487,13 +492,14 @@ def _step(report, outcome):
         if data.op == "coverage" and item.right:
             available = _amount(item.right)
             if available != "0":
-                return f"核实这 {available} {item.unit} 中有多少可供本组使用", None
+                return f"确认这 {available} {item.unit} 中有多少可供{line.title or '本组'}使用", None
         if data.op == "equal" and item.value is False:
             node = getattr(fact, "comparison_source", None)
             title = line.title
             if not title and node:
                 title = next((identity(report, node, r) for r in node.rows if r.key == key), "")
-            return f"{who}核实{title}两项记录不一致的原因", None
+            labels = line.highlight[1] if line.highlight else "两项记录"
+            return f"{who}核对{title}的{labels}，查明差异原因", None
         return None
 
     node = data if isinstance(data, ObjectSet) else data.source.original
@@ -503,16 +509,26 @@ def _step(report, outcome):
     title = line.title or identity(report, node, row)
     limit = next(iter(outcome.deadlines.values())) if len(outcome.deadlines) == 1 else None
     deadline = limit[1] if limit else None
+    details = dict.fromkeys(value for _, _, value in outcome.statuses.values())
+    details.update(outcome.locations)
+    if details:
+        title += f"（{'、'.join(details)}）"
     if isinstance(data, Measured):
         item = next(i for i in data.evidence.items if i.key == key)
         amount = item.balance if data.binding.rule.balance else item.difference
         if amount is None or amount <= 0:
             return None
         if outcome.parts:
-            action = outcome.parts.action(report, item, tuple(outcome.deadlines.values()))
+            measure = data.definition.definition["measure"]["name"]
+            action = outcome.parts.action(report, item, tuple(outcome.deadlines.values()), measure, members)
             if action:
+                # 整笔联系人只接收本笔的缺口。单独点选分笔时不能捎带催办整笔。
+                if contacts and not members:
+                    action += f"。{who}通报还差 {number(amount)} {item.unit}，确认补足安排"
                 return action, deadline
-        action = f"核实{title} 还差的 {number(amount)} {item.unit}如何处理"
+            if members:
+                return None
+        action = f"确认{title}还差的 {number(amount)} {item.unit}何时能补齐"
     elif isinstance(data, Evaluated):
         item = next(i for i in data.items if i["key"] == key)
         times = _rule_times(outcome, item)
@@ -521,19 +537,15 @@ def _step(report, outcome):
         limit, role, actual = times
         deadline = limit if role == "deadline" else None
         when = stamp(report, limit)
-        action = (f"核实 {title} 能否赶上 {when}，并确认备选安排"
-                  if actual == "forecast" else f"核实 {title} 超过 {when} 的原因及后续安排")
+        action = (f"确认{title}能否提前至 {when}，若赶不上，落实备选安排"
+                  if actual == "forecast" else f"核对{title}超过 {when} 的原因及影响范围")
     elif outcome.missing:
         action = f"核对{title}的{'、'.join(dict.fromkeys(outcome.missing))}是否已登记关联"
     elif outcome.statuses or outcome.contacts:
-        action = f"核实{title}的后续进度"
+        action = f"确认{title}还有哪些待办、预计何时处理"
     else:
         return None
-    action = who + action
-    states = dict.fromkeys(value for _, _, value in outcome.statuses.values())
-    if states:
-        action += f"（{'、'.join(states)}）"
-    return action, deadline
+    return who + action, deadline
 
 
 def _action_links(steps):
@@ -570,6 +582,21 @@ def _specific_follow_up(outcome, links):
     return False
 
 
+def _selected_step(report, outcome, step, plan):
+    """选择只决定交付哪条建议。分解结果按分笔实键选，不能把未选中或已结清的分笔扩大到整笔。"""
+    if not step or not plan:
+        return step
+    if outcome.parts and outcome.parts.proof.handle in plan:
+        parts = plan[outcome.parts.proof.handle]
+        if not parts:
+            return step
+        if any(subject(outcome.parts.proof.result, p.key) in parts for p in outcome.parts.check.parents):
+            return _step(report, outcome, parts)
+    members = plan.get(outcome.fact.handle)
+    if members is not None and (not members or set(outcome.line.subjects).issubset(members)):
+        return step
+
+
 def _recommendations(report, outcomes):
     """只在同组待跟进项都能核准截止时点时指出先后，优先建议的依据带上全部参与排序的原件。"""
     by_fact = defaultdict(list)
@@ -577,8 +604,12 @@ def _recommendations(report, outcomes):
         f.selection and f.selection.unknown or isinstance(f.result, ObjectSet) and f.result.has_unknown
         for f in report.facts
     )
+    plan = dict(getattr(report, "follow_ups", ()))
     steps = [(o, _step(report, o)) for o in outcomes]
+    chosen = {id(o): _selected_step(report, o, step, plan) for o, step in steps}
+    # 只有实际交付的分笔动作才能取代整笔提醒。时限顺序仍按全部原件核实。
     links = _action_links(steps)
+    active_links = _action_links((o, chosen[id(o)]) for o, _ in steps) if plan else links
     for outcome, step in steps:
         if step and _specific_follow_up(outcome, links):
             step = None
@@ -593,8 +624,9 @@ def _recommendations(report, outcomes):
             times = [event_instant(step[1]) for _, step in group]
             if times.count(min(times)) == 1:
                 earliest = group[times.index(min(times))][0]
-        for outcome, step in group:
-            if not step:
+        for outcome, _ in group:
+            step = chosen[id(outcome)]
+            if not step or _specific_follow_up(outcome, active_links):
                 continue
             action, due = step
             lead = "建议"
@@ -605,6 +637,8 @@ def _recommendations(report, outcomes):
                 lead = f"截止时间最早{when}，建议先"
                 proof = tuple(dict.fromkeys(p for o, _ in group for p in o.line.evidence))
                 line = replace(line, evidence=proof, formula=line.formula.rstrip("。") + "。比较本组各笔的截止时间。")
+            if outcome.parts and line.title:
+                lead = f"{line.title}，{lead}"
             yield outcome, replace(line, kind="advice", text=lead + action + "。", priority=outcome is earliest)
 
 
@@ -654,7 +688,8 @@ def linked_outcomes(report):
         if outcome.parts:
             item = next(i for i in outcome.fact.result.evidence.items if i.key == outcome.parts.key)
             outcome.line = outcome.parts.statement(report, outcome.line, item)
-    advice = {id(o): a for o, a in _recommendations(report, outcomes)} if "follow_up" in report.focus else {}
+    directed = getattr(report, "follow_ups", ())
+    advice = {id(o): a for o, a in _recommendations(report, outcomes)} if directed or "follow_up" in report.focus else {}
     order = {handle: i for i, handle in enumerate(report.requested)}
     if "total" in report.focus:
         # 合计排在所选输入之前，额外点名的列仍按原请求展示。独立结果保留原次序。
@@ -676,7 +711,7 @@ def linked_outcomes(report):
             line = replace(line, supporting=True)
         if getattr(outcome.fact, "subset", False):
             data = outcome.fact.result
-            if (isinstance(data, Evaluated) and key != report.requested[0] and id(outcome) not in advice
+            if (isinstance(data, Evaluated) and key != report.requested[0] and id(outcome) not in advice and not directed
                     and not any(isinstance(ref, OutputRef) and ref.function == DefinitionRef(*data.rule.function.ref)
                                 for ref in report.focus)):
                 line = replace(line, supporting=True)

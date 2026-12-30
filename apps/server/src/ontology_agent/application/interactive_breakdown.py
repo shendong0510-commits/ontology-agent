@@ -15,6 +15,15 @@ from .quantity_presentation import number
 from .read_result import Finding, column_key
 
 
+def location(node, col, value):
+    """仅从已选业务列提取获准的定位文字。保留原列名，不把普通文本解释为特定岗位或地点。"""
+    doc, ref = col.definition, DefinitionRef(*col.ref)
+    scope = node.owner.detail.definition.get("scopedIdentifier") or {}
+    if (not role_of(node, col) and doc["baseType"] == "string" and ref in node.permits_used[-1].right.display
+            and not doc.get("filterable") and ref.ref != scope.get("code") and value and value.strip()):
+        return f"{doc['name']} {value}"
+
+
 @dataclass
 class Progress:
     """分笔内沿原件去重。汇合到同一关联方时，仍逐一保留每笔确实经过的边。"""
@@ -34,8 +43,6 @@ class Progress:
             named = any(c.definition.get("role") == "name" or DefinitionRef(*c.ref) in report.focus
                         for c in node.display)
             self.titles[who] = identity(report, node, row), named
-        display = node.permits_used[-1].right.display
-        scope = node.owner.detail.definition.get("scopedIdentifier") or {}
         for col in business_columns(report, fact, row, node=node, covered=covered, supplemental=True):
             raw = row.properties.get(column_key(col))
             if raw is None or isinstance(raw, str) and not raw.strip():
@@ -52,11 +59,8 @@ class Progress:
                 continue
             value = shown(report, col, row.properties)
             self.fields[who, col.ref] = (doc["name"], value, role, at, focus)
-            # business_columns 已排除主键、桥接键和编码角色。仅取展示许可中的普通文本，
-            # 不把未标角色的限定编号、筛选键或临时补读的其他列带进建议。
-            if (not role and doc["baseType"] == "string" and ref in display
-                    and not doc.get("filterable") and ref.ref != scope.get("code")):
-                self.locations[f"{doc['name']} {value}"] = None
+            if place := location(node, col, raw):
+                self.locations[place] = None
 
     def summary(self, report, part_name):
         """按时序保留最近实绩。已过去的预测和其他过程时刻仍在依据中，不用它们推断是否完成。"""
@@ -183,18 +187,20 @@ class Parts:
                        formula="。".join((line.formula.rstrip("。"), *formulas)) + "。",
                        gap=line.gap + "".join(gaps))
 
-    def action(self, report, main, deadlines):
-        """只指出应核实的下一步。缺少分笔时不把已结清记录中的关联方当成待办责任人。"""
+    def action(self, report, main, deadlines, measure, members=()):
+        """按已核分笔给出下一步。点选部分成员不扩大到其他分笔或尚未明确归属的差额。"""
         what = relation(self.proof.result)
         if not self.check.parents:
+            if members:
+                return ""
             if self.check.gap:
-                return f"核实{what}是否完整"
-            return f"确认这 {number(main.difference)} {main.unit}的{what}安排"
+                return f"核对{what}的关联记录，找出差额对应的分笔"
+            return f"确认这 {number(main.difference)} {main.unit}对应的{what}和预计补齐时间"
         actions = []
-        if self.check.difference and self.check.difference > 0:
+        if not members and self.check.difference and self.check.difference > 0:
             actions.append(f"落实剩余 {number(self.check.difference)} {main.unit}的{what}安排")
         for part in self.check.parents:
-            if not needs_check(part):
+            if not needs_check(part) or members and subject(self.proof.result, part.key) not in members:
                 continue
             progress = self.progress.get(part.key, Progress())
             names = "、".join(progress.contacts)
@@ -204,18 +210,23 @@ class Parts:
             details.update(progress.locations)
             if details:
                 name += f"（{'、'.join(details)}）"
-            if part.eligible is False:
-                action = f"{who}核实{name}的计入条件及后续安排"
-            elif part.gap or part.difference is None:
-                action = f"{who}核对{name}的计入依据和单位"
-            else:
-                action = f"{who}确认{name}还差的 {number(part.difference)} {part.unit}如何跟进"
-            # 预测可能只代表中间环节。只在字段可唯一对应、预测未过期且确实晚于时限时写明比较。
             limits = (*deadlines, *progress.deadlines.values())
+            # 预测可能只代表中间环节。只有唯一、未过期且确实晚于时限的预测可用于建议。
+            late = ""
             if len(limits) == 1 and len(progress.forecasts) == 1:
                 label, when = next(iter(progress.forecasts.values()))
                 due_label, due = limits[0]
                 if event_instant(when) > max(event_instant(due), event_instant(report.intent.as_of)):
-                    action += f"，{label} {stamp(report, when)} 晚于{due_label} {stamp(report, due)}，核实能否提前或另作安排"
-            actions.append(action)
-        return "。建议".join(actions)
+                    late = f"。{label} {stamp(report, when)} 晚于{due_label} {stamp(report, due)}，确认能否提前或另行补足"
+            if part.eligible is False:
+                action = f"{who}核对{name}还缺哪些条件才能计入“{measure}”"
+            elif part.gap or part.difference is None:
+                action = f"{who}核对{name}的计入依据和单位"
+            else:
+                amount = f"{number(part.difference)} {part.unit}"
+                action = f"跟进{name}剩余的 {amount}，{who}确认何时能计入“{measure}”"
+                if not late and len(limits) == 1 and event_instant(limits[0][1]) > event_instant(report.intent.as_of):
+                    due = stamp(report, limits[0][1])
+                    action = f"跟进{name}剩余的 {amount}，{who}确认到 {due} 能计入“{measure}”的数量"
+            actions.append(action + late)
+        return "。".join(actions)

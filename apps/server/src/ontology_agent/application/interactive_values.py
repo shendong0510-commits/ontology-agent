@@ -129,6 +129,9 @@ def _caption(report, node, row, detail):
         raw = row.properties.get(column_key(column))
         if raw is None or isinstance(raw, str) and not raw.strip():
             continue
+        if not detail and (DefinitionRef(*column.ref) not in node.permits_used[-1].right.display
+                           or column.ref in _bridges(report)):
+            continue
         text = shown(report, column, row.properties)
         if detail:
             yield text
@@ -213,12 +216,40 @@ def linked_keys(facts):
 def _bridges(report):
     """口径中用来连边的外键可能没有列角色。显式点选也不能把它当成业务标签。"""
     result = set()
+    # 只比较属性也可能读到已发布的归属键。识别它不要求本次恰好执行了对应的核量。
+    for item in getattr(getattr(report, "catalog", None), "items", ()):
+        spec = item.definition["measure"]
+        parent = spec.get("parent") or {}
+        keys = (spec.get("subjectForeignKey"), parent.get("subjectForeignKey"), parent.get("foreignKey"))
+        result.update(ref for ref in item.requires if ref.kind == "property" and ref.ref in keys)
     for prior in report.facts:
         if isinstance(prior.result, Measured):
             rule = prior.result.binding.rule
             result.update(c.ref for c in (rule.detail_subject_key, rule.detail_parent_key, rule.parent_subject_key)
                           if c is not None)
     return result
+
+
+def _granted(node):
+    """补列可沿用本层早先的展示许可或单列许可，不能借父层读权。"""
+    offset = len(node.parent.permits_used) if node.parent else 0
+    return {ref for p in node.permits_used[offset:] for ref in (*p.right.display, *p.additional)}
+
+
+def comparison_value(report, fact, node, row, column):
+    """对照只使用本层已获准的业务列。筛选、隐式带回的键和借用的称呼不能代替所比属性。"""
+    ref = DefinitionRef(*column.ref)
+    right = node.permits_used[-1].right
+    if column.ref == node.owner.primary_key.ref or ref == right.plant or ref not in _granted(node):
+        return ""
+    if column in node.display:
+        if column.ref in _bridges(report) or role_of(node, column) in _KEY_ROLES - {"code"}:
+            return ""
+        text = shown(report, column, row.properties)
+        return _short_name(node, column, text) or text
+    if column not in business_columns(report, fact, row, node=node):
+        return ""
+    return shown(report, column, row.properties)
 
 
 def focused_labels(report, fact, node, row, adjacent):
@@ -374,13 +405,12 @@ def _source(report, fact):
 
 def _title_columns(report, fact, node, bridges):
     """仅从当前层实际选择且获准展示的列补名。单独的时限、筛选条件和关联键都不是名称。"""
-    offset = len(node.parent.permits_used) if node.parent else 0
-    grants = node.permits_used[offset:]
-    allowed = {ref for p in grants for ref in (*p.right.display, *p.additional)}
+    allowed = _granted(node)
+    right = node.permits_used[-1].right
     units = {c.definition.get("unitProperty") for c in node.columns}
     for column in visible(report, fact, node):
         ref, doc = DefinitionRef(*column.ref), column.definition
-        if ref not in allowed or ref == grants[-1].right.plant or ref.ref in units or column.ref in bridges:
+        if ref not in allowed or ref == right.plant or ref.ref in units or column.ref in bridges:
             continue
         role = role_of(node, column)
         if role == "deadline" and doc["baseType"] == "timestamp":
@@ -517,7 +547,8 @@ def show_row(report, fact, row, *, titles=None):
     proof = (*sources(report, node, (row.key,), fact=fact), *titles.evidence(node, row))
     return Statement(text, tuple(dict.fromkeys(proof)), "直接读取原值",
                      subjects=(subject(node, row.key),), title=title, fields=fields,
-                     lead=sentence(title, focus or fields))
+                     lead=sentence(title, focus or fields),
+                     highlight=fields[0] if columns and columns[0].definition["baseType"] in ("decimal", "integer") else None)
 
 
 def sentence(title, fields):
@@ -713,7 +744,7 @@ def show_rule(report, fact, *, titles=None):
             duration = by_key[related.duration]
             fields = [(label, "未核实" if missing else f"{verdict}（{duration[1]}）")]
             if missing:
-                text = f"{head}，缺少{cause}，无法判断{name}。"
+                text = f"{head}，缺少{cause}，无法判断{label}。"
             elif item["outputs"][related.output]["value"]:
                 highlight = duration
         basis = (*_basis(report, source, node, row), *titles.evidence(node, row), proof)
@@ -899,6 +930,7 @@ def show_measure(report, fact, *, titles=None):
         else:
             lead = sentence(title, (total, delta))
         yield Statement(text, tuple(proof), "。".join(formulas) or "只列明已核实的数值。", gap, (target,),
-                        title=title, fields=(delta, total, baseline, *rest), lead=lead, inclusion_note=inclusion_note)
+                        title=title, fields=(delta, total, baseline, *rest), lead=lead, highlight=delta,
+                        inclusion_note=inclusion_note)
     if not value.evidence.items:
         yield from show_set(report, source, titles=titles)

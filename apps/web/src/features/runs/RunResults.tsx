@@ -14,6 +14,13 @@ type Props = Pick<Trace, 'selected' | 'disabled' | 'inspect'> & {
 }
 type Answer = ReturnType<typeof resultLayout>[number]
 
+/** 在本轮正文中定位，键盘从目标处接着读，保留原有的脚注与来源编号。 */
+function jumpTo(id: string) {
+  const section = document.getElementById(id)
+  section?.focus({ preventScroll: true })
+  section?.scrollIntoView({ block: 'start' })
+}
+
 /** 每行首列保留原生按钮。横线只表示该行没有提供此字段。 */
 function FactTable({ table, trace, shared, prepare }: {
   table: Exclude<Answer['facts'][number], Citation>; trace: Trace; shared?: string; prepare?: Props['prepare']
@@ -25,10 +32,14 @@ function FactTable({ table, trace, shared, prepare }: {
         {!shared && <th scope="col">{trace.label}</th>}
         {prepare && <th scope="col">行动</th>}
       </tr></thead>
-      <tbody>{table.rows.map(({ entry, subject, values }) =>
+      <tbody>{table.rows.map(({ entry, subject, values, notes }) =>
         <tr key={entry.claim.claimId} data-selected={trace.selected === entry.claim}>
           <th scope="row"><RunCitation entry={entry} trace={trace} variant="row">{displayTime(subject)}</RunCitation></th>
           {table.columns.map(name => {
+            if (notes.has(name)) return <td key={name}>
+              <button className="note-link" aria-label={displayTime(subject) + ' ' + name + ' 查看全文'}
+                onClick={() => jumpTo('note-' + entry.number)}>查看全文</button>
+            </td>
             const value = values.get(name)
             return <td key={name}>{value !== undefined ? displayTime(value) : <>
               <span aria-hidden="true">—</span><span className="sr-only">无</span>
@@ -40,6 +51,16 @@ function FactTable({ table, trace, shared, prepare }: {
         </tr>)}</tbody>
     </table>
   </div>
+}
+
+/** 长文始终可见。对象、时点与脚注仍属于原来那一行，重名对象也能按序号核对。 */
+function FactNotes({ notes, trace, shared }: { notes: Answer['notes']; trace: Trace; shared?: string }) {
+  return notes.map(({ entry, subject, notes }) =>
+    <section className="fact-note" key={entry.claim.claimId} id={'note-' + entry.number} tabIndex={-1}>
+      <h3><RunCitation entry={entry} trace={trace}>{displayTime(subject)}</RunCitation></h3>
+      {!shared && <p className="process">{trace.label} {displayTime(entry.claim.asOf)}</p>}
+      {[...notes].map(([name, value]) => <p key={name}><span>{name}</span>{displayTime(value)}</p>)}
+    </section>)
 }
 
 /** 索引按原编号列出结论，来源记录数只使用服务端去重后的结果。 */
@@ -81,7 +102,7 @@ export function RunResults({ run, rehearsal, shared, disabled, selected, inspect
   }
   return <FloatingDelayGroup delay={260}>
     {resultLayout(run).map((answer, i) => {
-      const { goal, refs, advice, facts, sources } = answer
+      const { goal, refs, advice, facts, sources, notes } = answer
       if (run.status === 'waiting_input' && !sources.length && !goal.gap) return null
       const summary = goal.summary && displayTime(goal.summary)
       return <section key={goal.goalId} className="answer-note run-result" id={'goal-' + i} tabIndex={-1}>
@@ -94,14 +115,17 @@ export function RunResults({ run, rehearsal, shared, disabled, selected, inspect
             </RunCitation>
             {!shared && <span className="process"> {label} {displayTime(entry.claim.asOf)}</span>}
           </span>)}
+          {advice.length > 0 && facts.filter(fact => 'rows' in fact).length > 1 &&
+            <button className="note-link" onClick={() => jumpTo('advice-' + i)}>查看建议</button>}
         </p>}
         {facts.map(fact => 'claim' in fact ? sentence(fact) :
           <FactTable key={fact.rows[0].entry.claim.claimId} table={fact} trace={trace} shared={shared} prepare={prepare} />)}
         {goal.gap && <p className="offline">{displayTime(goal.gap)}</p>}
         {advice.length > 0 && <section className="result-advice">
-          <h3>下一步建议</h3>
+          <h3 id={'advice-' + i} tabIndex={-1}>下一步建议</h3>
           <ul>{advice.map(entry => <li key={entry.claim.claimId}>{sentence(entry)}</li>)}</ul>
         </section>}
+        <FactNotes notes={notes} trace={trace} shared={shared} />
         <SourceIndex answer={answer} trace={trace} shared={shared} close={close} />
       </section>
     })}
