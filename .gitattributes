@@ -1,0 +1,19 @@
+# 仓库里的文本文件一律用 LF，和 .editorconfig 一致
+* text=auto eol=lf
+
+# Windows 批处理要用 CRLF
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# 二进制文件不做换行转换
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.webp binary
+*.ico binary
+*.pdf binary
+*.woff binary
+*.woff2 binary
+*.parquet binary
+*.avro binary

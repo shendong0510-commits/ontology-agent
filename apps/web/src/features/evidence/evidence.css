@@ -1,0 +1,66 @@
+/* 来源列表与原问题并排，窄屏切换为独立详情，长标识可换行。 */
+.evidence { width:clamp(336px,27vw,416px); height:100%; display:flex; flex-direction:column; flex:none;
+  background:white; border-left:1px solid var(--line); animation:reveal .2s var(--ease); }
+@keyframes reveal { from { opacity:.75; transform:translateX(10px); } }
+.evidence .dialog-title { min-height:56px; border-bottom:0; padding:0 17px 0 22px; }
+.evidence .dialog-title h2 { font-size:.95rem; }
+.source-number { margin-left:0; font-size:.79rem; width:20px; height:20px; }
+.evidence-scroll { overflow:auto; padding:22px; overscroll-behavior:contain; }
+.evidence-top h3 { display:flex; align-items:center; justify-content:space-between; gap:8px; font-weight:600; font-size:1.06rem; }
+.evidence-top strong { color:var(--ink); font-size:1.28rem; font-weight:650; }
+.evidence-top p { margin-top:6px; display:flex; align-items:center; gap:6px; font-size:.775rem; color:var(--dim); }
+.equation { margin-top:19px; font-weight:550; font-size:1.12rem; word-spacing:3px; }
+.rule { margin-top:15px; font-size:.88rem; line-height:1.85; color:var(--dim); }
+.evidence h4 { font-size:.84rem; margin:24px 0 9px; }
+.evidence h4 span { margin-left:4px; color:var(--muted); font-weight:400; }
+.record,.related button:last-child { border-bottom:1px solid var(--line); }
+.record:first-of-type { border-top:1px solid var(--line); }
+.record > summary,.related button { padding:13px 0; display:flex; gap:10px; align-items:center; cursor:pointer; font-size:.88rem; }
+.record > summary::-webkit-details-marker { display:none; }
+.record > summary:hover,.related button:hover { color:var(--ink); background:var(--rail); }
+.record b,.related b { margin-left:auto; font-weight:560; }
+.record small { display:block; font: .76rem/1.65 'Cascadia Mono',Consolas,monospace; color:var(--dim); overflow-wrap:anywhere; }
+.record svg,.related svg { color:var(--dim); }
+/* 只旋转本层箭头。打开来源时，里面的引用编号仍可单独开合。 */
+.record[open] > summary svg:last-child,.record-ref[open] > summary svg { transform:rotate(90deg); }
+.record dl { margin:0 0 11px; font-size:.81rem; padding:7px 12px; background:var(--canvas); border-radius:8px; }
+.evidence-limit { padding-left:12px; color:var(--dim); font-size:.83rem; border-left:2px solid var(--edge); margin-top:17px; }
+.related button { width:100%; border-radius:0; border-top:1px solid var(--line); }
+.side-modal { margin-left:auto; margin-right:0; width:min(100vw,410px); max-width:100vw; }
+.side-modal .evidence { width:100%; border:0; }
+/* 原始字段名和来源不定长，窄屏也要能读完。 */
+.run-evidence { overflow-wrap:anywhere; white-space:pre-wrap; }
+.run-evidence:focus-visible { outline:2px solid var(--focus); outline-offset:-2px; }
+.claim-original summary,.record-ref > summary { display:flex; align-items:center; gap:4px; width:fit-content; cursor:pointer; font-size:.88rem; }
+.claim-original summary::-webkit-details-marker,.record-ref > summary::-webkit-details-marker { display:none; }
+.claim-original[open] svg { transform:rotate(90deg); }
+.claim-original p { font-size:.88rem; line-height:1.8; }
+.run-evidence .evidence-top h3 { margin-bottom:8px; overflow-wrap:anywhere; }
+.evidence-path { display:flex; align-items:center; gap:5px; overflow-x:auto; scrollbar-width:thin;
+  list-style:none; margin:16px 0 0; padding:2px 0; white-space:nowrap; font-size:.78rem; color:var(--dim); }
+.evidence-path li { display:flex; align-items:center; gap:5px; }
+.path-step { background:var(--rail); border:1px solid transparent; border-radius:16px; padding:2px 8px; }
+.path-step[aria-current=true] { color:var(--ink); border-color:var(--edge); font-weight:550; }
+/* 外链与展开标题同排，保留独立的键盘入口，避免把覆盖时点挤到下一行。 */
+.record:has(> .platform-link) { position:relative; }
+.record[open]:has(> .platform-link) > summary > span:nth-child(2) { min-width:0; margin-right:7rem; }
+.platform-link { position:absolute; right:40px; top:13px; text-decoration:none; font-size:.81rem; color:var(--dim); }
+.platform-link:hover,.platform-link:focus-visible { color:var(--ink); text-decoration:underline; text-underline-offset:3px; }
+.run-evidence .equation { font-size:1rem; line-height:1.65; font-weight:500; word-spacing:normal; }
+.run-evidence .record > summary svg:last-child { flex:none; margin-left:auto; }
+.run-evidence .record > summary:focus-visible { outline-offset:-2px; }
+.record-position { flex:none; min-width:16px; text-align:center; font-size:.81rem; color:var(--dim); }
+.record-detail { display:block; font-size:.81rem; color:var(--dim); }
+.record-ref { margin-bottom:10px; }
+.record-ref > summary { min-height:26px; font-size:.8rem; color:var(--muted); }
+.record-ref > summary:hover { color:var(--ink); }
+.record-ref small { margin-top:3px; user-select:text; }
+/* 同一笔记录共用列宽，给长数字和单位留足空间。极长原值按栏宽换行。 */
+.run-evidence .record dl { display:grid; grid-template-columns:fit-content(40%) minmax(0,1fr); column-gap:12px; }
+.run-evidence .record dl > div { display:grid; grid-column:1/-1; grid-template-columns:subgrid; gap:inherit; }
+.run-evidence .record dd,.run-evidence .equation { font-variant-numeric:tabular-nums; }
+.run-evidence .record p { margin-bottom:10px; font-size:.81rem; color:var(--dim); }
+@media (max-width:500px) {
+  .evidence-scroll { padding:17px 19px; }
+  .evidence .dialog-title { padding-inline:18px 10px; }
+}

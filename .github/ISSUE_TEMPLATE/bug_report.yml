@@ -1,0 +1,42 @@
+name: 缺陷反馈
+description: 反馈界面、本地演示、问答查证或行动接入异常（安全问题请先查阅 SECURITY.md）
+body:
+  - type: markdown
+    attributes:
+      value: |
+        提交前请先脱敏，隐去模型 API Key、用户令牌与私有业务数据，并改用简短脱敏摘要代替原始完整日志。涉及安全问题请先阅读仓库根目录的 SECURITY.md 并通过简短联系请求转入私下沟通。
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      description: 简述运行方式（离线样例、本机车次演示或真实平台接入）及触发问题的最小操作步骤
+      placeholder: |
+        1. 使用的运行方式与启动命令
+        2. 输入的问题或触发的操作
+    validations:
+      required: true
+  - type: textarea
+    id: expected_actual
+    attributes:
+      label: 预期结果与实测结果
+      description: 说明预期结果与实际现象，可附脱敏后的简短错误摘要
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: 运行环境
+      description: 填写操作系统、Node、Python 以及运行模式
+      placeholder: |
+        - 操作系统
+        - Node 与 Python 版本
+        - 运行模式（离线前端 / 本地演示 / 平台接入 / 受控行动演练）
+    validations:
+      required: true
+  - type: checkboxes
+    id: sanitization
+    attributes:
+      label: 提交前确认
+      options:
+        - label: 已完成脱敏，内容不含安全漏洞详情、API Key、令牌、原始完整日志或私有业务数据
+          required: true

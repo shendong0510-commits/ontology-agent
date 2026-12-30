@@ -1,0 +1,50 @@
+/* 真实任务沿用原型的脚注与灰线表格。表格只在自己的阅读列内横向滚动。 */
+.run-result + .run-result { margin-top:28px; }
+.run-result .result-summary .inline-claim,
+.run-result > .claim-line:first-child .inline-claim,
+.run-result > h2 + .claim-line .inline-claim { font-weight:600; }
+.run-result .result-summary .process { font-weight:400; }
+.run-result .inline-claim:focus-visible sup,.run-result .row-claim:focus-visible sup {
+  color:white; background:var(--ink);
+}
+.run-result .fact-scroll { margin:12px 0; overflow-x:auto; }
+.run-result .fact-scroll:focus-visible { outline:2px solid var(--focus); outline-offset:2px; }
+.run-result .fact-scroll .breakdown tr > * {
+  min-width:5.5rem; padding-block:8px; white-space:pre-wrap; overflow-wrap:anywhere; text-wrap:pretty;
+}
+.run-result .breakdown tr > :first-child { min-width:4.25rem; width:auto; }
+.run-result .breakdown .row-claim { white-space:pre-wrap; max-width:100%; overflow-wrap:anywhere; }
+/* 首列按钮的伪元素覆盖整行，序号仍能单独接收悬停。焦点框收在行内以免被滚动区裁掉。 */
+.run-result .row-claim sup { position:relative; z-index:1; }
+.run-result .row-claim:focus-visible { outline:0; }
+.run-result .row-claim:focus-visible::after { outline:2px solid var(--focus); outline-offset:-2px; }
+.run-result .result-advice { margin-top:18px; }
+.run-result .result-advice h3 { font-size:.94rem; font-weight:600; }
+.run-result .result-advice ul { padding:4px 0 0 1.2em; }
+.run-result .result-advice li + li { margin-top:5px; }
+.run-result .result-advice li::marker { color:var(--muted); font-size:.8em; }
+.run-result .result-advice .inline-claim { border:0; padding-left:0; font-weight:400; vertical-align:top; }
+.run-result .source-index { font-size:.86rem; margin:18px 0 0; padding-top:8px; border-top:1px solid var(--line); }
+.run-result .source-index summary { font-weight:500; }
+.run-result .source-index .inline-claim {
+  display:flex; width:fit-content; align-items:baseline; gap:8px; padding:3px 4px 3px 0; color:var(--dim);
+}
+.run-result .source-index sup { margin:0; flex:none; }
+.run-result .source-index .inline-claim span {
+  white-space:nowrap; text-overflow:ellipsis; overflow:hidden;
+}
+.run-result .source-index .inline-claim:hover { color:var(--ink); }
+
+/* 浮层由门户挂到阅读列外。限制长字段占用的行数，完整原文仍可从同一脚注打开。 */
+.claim-preview {
+  z-index:5; width:max-content; max-width:min(21rem,calc(100vw - 24px)); padding:11px 14px;
+  border:1px solid var(--line); border-radius:13px; background:white; box-shadow:var(--float);
+  font-size:.855rem; line-height:1.6; overflow-wrap:anywhere;
+}
+.claim-preview b,.claim-preview p {
+  display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:3; overflow:hidden;
+}
+.claim-preview b { -webkit-line-clamp:1; font-weight:600; margin-bottom:4px; }
+.claim-preview b ~ p { -webkit-line-clamp:2; }
+.claim-preview p span { color:var(--dim); }
+.claim-preview small { display:block; margin-top:5px; font-size:.76rem; color:var(--muted); }

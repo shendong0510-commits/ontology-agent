@@ -1,0 +1,36 @@
+/* 编辑器在窄屏保留同样的字段顺序，模型列表可独立滚动。 */
+.api-dialog { width:min(715px,95vw); }
+.api-body { display:grid; grid-template-columns:175px minmax(0,1fr); min-height:0; }
+.api-list { border-right:1px solid var(--line); background:var(--rail); padding:17px 10px; overflow:auto; }
+.api-list .opt[aria-pressed=true] { background:var(--soft); }
+.api-list .opt:last-child { margin-top:7px; color:var(--ink); }
+.api-form { padding:21px 25px 15px; overflow:auto; display:flex; flex-direction:column; gap:15px; }
+.api-form label,.model-row { font-size:.84rem; font-weight:540; display:grid; gap:6px; }
+.api-form input,.api-form select { display:block; padding:8px 10px; border-radius:7px; background:white;
+  border:1px solid var(--edge); height:39px; font-weight:400; width:100%; }
+.api-form input:disabled { background:var(--rail); padding-left:34px; color:var(--dim); }
+.api-form .locked { position:relative; }
+.locked svg { position:absolute; left:11px; top:12px; color:var(--muted); }
+.advice { display:flex; align-items:center; gap:7px; color:var(--dim); font-size:.82rem; }
+.level-set { position:relative; }
+.level-set select { appearance:none; padding-right:24px; cursor:pointer; }
+.level-set svg { pointer-events:none; position:absolute; right:8px; top:13px; color:var(--muted); }
+.model-fields { display:grid; gap:7px; }
+.model-row { grid-template-columns:minmax(0,1fr) 148px 32px; align-items:center; }
+.add-model { margin:3px 0; color:var(--ink); width:fit-content; font-size:.83rem; padding:4px 5px; }
+.add-model:hover { background:var(--soft); }
+.dialog-actions { display:flex; align-items:center; justify-content:flex-end; gap:9px; border-top:1px solid var(--line); padding:14px 23px; }
+.dialog-actions span { margin-right:auto; color:#a53029; font-size:.8rem; }
+.dialog-actions button { white-space:nowrap; }
+@media (max-width:650px) {
+  .api-body { display:flex; flex-direction:column; }
+  .api-list { display:flex; align-items:center; flex:none; padding:7px; border-right:none; border-bottom:1px solid var(--line); }
+  .api-list .opt { width:auto; max-width:180px; flex:none; white-space:nowrap; }
+  .api-list .opt:last-child { margin:0; }
+  .api-form { padding:14px; gap:12px; }
+  .model-row { grid-template-columns:minmax(0,1fr) 116px 29px; }
+  .api-form select { padding-inline:6px 17px; font-size:.75rem; }
+  .level-set svg { right:4px; }
+  .dialog-actions { flex-wrap:wrap; padding:10px 12px; }
+  .dialog-actions span { width:100%; }
+}

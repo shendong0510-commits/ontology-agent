@@ -1,0 +1,83 @@
+/* 逐笔行动沿用原对话的阅读宽度、灰线表格和脚注。字段名可折行，长值只占本列。 */
+.start-action { margin-top:20px; border-top:1px solid var(--line); padding-top:14px; }
+.start-action,.action-run { font-size:.915rem; line-height:1.65; overflow-wrap:anywhere; }
+.action-tools,.action-links { display:flex; align-items:center; flex-wrap:wrap; gap:5px 10px; }
+.action-tools,.action-receipt { margin-top:16px; }
+.start-action .action-tools { margin:0; }
+.action-tools .primary,.action-manual .primary,.action-receipt .primary { font-size:.875rem; }
+.action-manual { margin:14px 0; }
+.action-manual textarea { border:1px solid var(--edge); border-radius:8px; padding:10px; background:white; }
+.action-manual textarea:focus-visible { outline:2px solid var(--focus); outline-offset:-1px; }
+.action-manual button,.action-receipt button { margin-top:10px; }
+.run-result .breakdown .row-prepare { position:relative; z-index:1; white-space:normal; font-weight:500; }
+.run-result .breakdown .row-prepare::after { content:none; }
+.action-run h2 { font-size:1.08rem; font-weight:620; text-wrap:pretty; }
+.action-run h3,.action-run caption { font-size:.94rem; font-weight:580; }
+.action-run small,.action-queued { font-size:.81rem; color:var(--dim); }
+.action-run .process { margin:4px 0 10px; }
+.action-run .action-condition,.action-effect { margin:5px 0; color:var(--dim); }
+.action-queued,.action-result { border-top:1px solid var(--line); padding:14px 0; }
+.action-current { padding:8px 0 16px; }
+.action-result + .action-current { padding-top:18px; border-top:1px solid var(--line); }
+.action-run .supporting { margin:8px 0; font-size:.86rem; }
+.action-result > .supporting { margin:0; }
+.action-result > .supporting > summary { max-width:100%; font-size:.915rem; color:var(--ink); font-weight:550; }
+.action-result > .supporting > summary > span { min-width:0; }
+.action-result > .supporting > summary > svg { flex:none; }
+/* 只让圆点和状态文字一起换行，后面的行动名、对象和操作号各自折行。 */
+.action-state { white-space:nowrap; }
+.action-state::before {
+  content:''; display:inline-block; width:6px; height:6px; border-radius:50%; margin-right:6px; vertical-align:middle;
+}
+.action-state[data-state=applied]::before { background:#1f7a4c; }
+.action-state[data-state=unknown]::before { background:#9a6700; }
+.action-state[data-state=invalid]::before { background:#a53029; }
+.action-run .action-operation { margin:8px 0; font-size:.875rem; white-space:pre-wrap; overflow-wrap:anywhere; }
+.action-result summary .action-operation { display:block; margin:2px 0 0; font-weight:400; color:var(--dim); }
+.action-run .action-links { margin:14px 0; font-size:.86rem; }
+.action-run .inline-claim:focus-visible sup { background:var(--ink); color:white; }
+.action-run .cancel-action { margin:14px 0 0 -8px; color:var(--muted); }
+.action-values { display:grid; grid-template-columns:fit-content(38%) minmax(0,1fr); gap:0 20px; margin:6px 0; }
+.action-values > div { display:grid; grid-template-columns:subgrid; grid-column:1/-1; gap:inherit; padding:4px 0; }
+.action-values small { display:inline-block; margin-left:10px; color:var(--muted); }
+.action-changes { table-layout:fixed; }
+.action-changes tr > :first-child { width:28%; }
+.action-changes tr > :last-child,.action-changes tr > :nth-child(2) { white-space:pre-wrap; overflow-wrap:anywhere; }
+.action-changes caption { padding:8px 0 2px; }
+.action-changes tbody tr:hover { background:transparent; }
+.action-changes + .action-condition { margin-top:12px; }
+
+/* 编辑区左列标明省略规则。查找文字与真正可选的对象分开，标量不套用数值格式。 */
+.action-editor { border:0; margin:0; padding:0; min-width:0; }
+.action-field { display:grid; gap:8px 16px; grid-template-columns:minmax(0,29%) minmax(0,1fr); padding:10px 0; }
+.action-field + .action-field { border-top:1px solid var(--line); }
+.action-field > :first-child { padding-top:5px; }
+.action-field small { display:block; margin-top:3px; }
+.action-field select,.action-field input {
+  width:100%; height:39px; min-width:0; border:1px solid var(--edge); background:white; border-radius:7px;
+  padding:7px 10px; font-size:.875rem; text-overflow:ellipsis;
+}
+.action-field select:disabled { background:var(--rail); color:var(--muted); }
+.action-field .field-error { color:#a53029; }
+.action-time { display:flex; align-items:baseline; flex-wrap:wrap; gap:0 10px; }
+.action-time small { font-variant-numeric:tabular-nums; }
+.action-time .control { margin:2px 0 0 auto; padding:2px 5px; font-size:.81rem; }
+.action-time .control + small { flex-basis:100%; }
+.action-field .supporting { margin:3px 0 0; }
+.action-field .supporting summary { font-size:.8rem; }
+.field-search { display:flex; align-items:center; gap:8px; margin-top:5px; }
+.field-search button { flex:none; }
+.action-source { font-size:.875rem; color:var(--dim); padding:0 0 12px; border-bottom:1px solid var(--line); }
+.action-prefills { margin-bottom:16px; }
+.action-prefills label { display:flex; align-items:baseline; gap:12px; padding:7px 10px; border-radius:8px; cursor:pointer; }
+.action-prefills label:hover { background:var(--hover); }
+.action-prefills label:has(:checked) { background:var(--soft); }
+.action-prefills input { margin:0; accent-color:var(--ink); flex:none; }
+.action-prefills input:focus-visible { outline-offset:2px; }
+.action-prefills small { white-space:nowrap; margin-left:auto; }
+.action-missing { font-size:.85rem; color:var(--dim); margin:12px 0 0; }
+@media (max-width:820px) {
+  .action-field { grid-template-columns:minmax(0,1fr); gap:4px; }
+  .action-field > :first-child { padding-top:0; }
+  .action-field > :first-child small { display:inline; margin-left:8px; }
+}

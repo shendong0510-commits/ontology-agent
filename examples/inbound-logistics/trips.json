@@ -1,0 +1,52 @@
+{
+  "TRIP-1220-A1": {
+    "tripId": "TRIP-1220-A1",
+    "tripNo": "送货车次 1220-A1",
+    "tripStatus": "卸货中"
+  },
+  "TRIP-1220-A2": {
+    "tripId": "TRIP-1220-A2",
+    "tripNo": "送货车次 1220-A2",
+    "tripStatus": "在途"
+  },
+  "TRIP-1220-A3": {
+    "tripId": "TRIP-1220-A3",
+    "tripNo": "送货车次 1220-A3",
+    "tripStatus": "已签到排队"
+  },
+  "TRIP-1220-B1": {
+    "tripId": "TRIP-1220-B1",
+    "tripNo": "送货车次 1220-B1",
+    "tripStatus": "验收中"
+  },
+  "TRIP-1220-B2": {
+    "tripId": "TRIP-1220-B2",
+    "tripNo": "送货车次 1220-B2",
+    "tripStatus": "已完成"
+  },
+  "TRIP-1220-C1": {
+    "tripId": "TRIP-1220-C1",
+    "tripNo": "送货车次 1220-C1",
+    "tripStatus": "已卸货"
+  },
+  "TRIP-1220-C2": {
+    "tripId": "TRIP-1220-C2",
+    "tripNo": "送货车次 1220-C2",
+    "tripStatus": "在途"
+  },
+  "TRIP-1220-C3": {
+    "tripId": "TRIP-1220-C3",
+    "tripNo": "送货车次 1220-C3",
+    "tripStatus": "在途"
+  },
+  "TRIP-1220-P1": {
+    "tripId": "TRIP-1220-P1",
+    "tripNo": "送货车次 1220-P1",
+    "tripStatus": "已完成"
+  },
+  "TRIP-1220-P2": {
+    "tripId": "TRIP-1220-P2",
+    "tripNo": "送货车次 1220-P2",
+    "tripStatus": "已完成"
+  }
+}
