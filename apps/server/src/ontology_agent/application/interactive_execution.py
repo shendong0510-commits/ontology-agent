@@ -645,6 +645,7 @@ class Investigation:
         elif options:
             # 旧提议或明确空计划沿用默认建议。点选全无效时，不能退回给所有人建议。
             focus.pop("follow_up", None)
+            self._partial = True
         # 全选可见属性没有区分主次，按普通业务列展示。保留用户关心的判断输出和建议。
         properties = {ref for ref in self._view.ids if ref.startswith("p")}
         if len(properties) > 1 and properties <= focus.keys():

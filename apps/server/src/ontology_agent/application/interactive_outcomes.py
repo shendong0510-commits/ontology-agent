@@ -57,13 +57,20 @@ class Outcome:
     parts: Parts | None = None
 
     @cached_property
+    def measurement(self):
+        """本笔核量和实际跟进量。发布了扣减口径时只跟进扣减后的余额。"""
+        data = self.fact.result
+        item = next(i for i in data.evidence.items if i.key == self.line.subjects[0][1])
+        return item, item.balance if data.binding.rule.balance else item.difference
+
+    @cached_property
     def settled(self):
         """本笔已计入的明细和已结清的分笔不解释剩余差额。相同实键在另一目标下须按其口径重判。"""
         data = self.fact.result
         if not isinstance(data, Measured) or not data.evidence.items:
             return set()
         key = self.line.subjects[0][1]
-        item = next(i for i in data.evidence.items if i.key == key)
+        item, _ = self.measurement
         owner = data.binding.rule.detail_link.target.detail.ref
         done = {(owner, d.row.key) for d in item.decisions if d.included and d.row.origin == key}
         if self.parts:
@@ -514,8 +521,7 @@ def _step(report, outcome, members=()):
     if details:
         title += f"（{'、'.join(details)}）"
     if isinstance(data, Measured):
-        item = next(i for i in data.evidence.items if i.key == key)
-        amount = item.balance if data.binding.rule.balance else item.difference
+        item, amount = outcome.measurement
         if amount is None or amount <= 0:
             return None
         if outcome.parts:
@@ -582,6 +588,44 @@ def _specific_follow_up(outcome, links):
     return False
 
 
+def _follow_up_plan(report, steps):
+    """原记录可能已并入判断。只在同一笔的直接依赖中补回唯一可用的建议，不借同名记录或旁支。"""
+    plan = dict(getattr(report, "follow_ups", ()))
+    if not plan:
+        return plan
+    actions, by_input = set(), defaultdict(set)
+    for outcome, step in steps:
+        if not step or not isinstance(outcome.fact.result, (Measured, Evaluated)):
+            continue
+        fact, member = outcome.fact, outcome.line.subjects[0]
+        actions.add((fact.handle, member))
+        for source in fact.requires:
+            by_input[source, member].add(fact.handle)
+        if outcome.parts:
+            proof = outcome.parts.proof
+            for part, _ in outcome.parts.pending():
+                by_input[proof.requires[-1], subject(proof.result, part.key)].add(proof.handle)
+
+    inferred = defaultdict(set)
+    for fact in report.facts:
+        if fact.handle not in plan or not fact.original:
+            continue
+        difference = isinstance(fact.result, Compared) and fact.result.op == "difference"
+        if not difference and fact.kind != "read_set":
+            continue
+        members = plan[fact.handle] or (subject(fact.original, k) for k in fact.original.keys)
+        for member in members:
+            if difference:
+                candidates = {h for h in fact.requires if (h, member) in actions}
+            else:
+                candidates = by_input.get((fact.handle, member), ())
+            if len(candidates) == 1:
+                handle, = candidates
+                if handle not in plan:  # 直接点选了判断时，原记录不能扩大其成员范围。
+                    inferred[handle].add(member)
+    return plan | inferred
+
+
 def _selected_step(report, outcome, step, plan):
     """选择只决定交付哪条建议。分解结果按分笔实键选，不能把未选中或已结清的分笔扩大到整笔。"""
     if not step or not plan:
@@ -597,6 +641,35 @@ def _selected_step(report, outcome, step, plan):
         return step
 
 
+def _covered_reminders(outcomes, chosen, plan):
+    """整笔已逐项说明怎么跟进时，只收起同一来源、口径和数量的笼统催办。"""
+    covered = {}
+    for parent in outcomes:
+        if not parent.parts or not chosen[id(parent)]:
+            continue
+        proof = parent.parts.proof
+        for part, progress in parent.parts.pending(plan.get(proof.handle, ())):
+            amount = part.baseline if part.eligible is False else part.difference
+            for source in (proof.handle, proof.requires[-1]):
+                key = source, subject(proof.result, part.key), proof.breakdown.definition.ref, amount, part.unit
+                covered[key] = parent, progress
+    if not covered:
+        return
+    for child in outcomes:
+        fact = child.fact
+        if child.parts or not chosen[id(child)] or not isinstance(fact.result, Measured) or not fact.requires:
+            continue
+        item, amount = child.measurement
+        key = fact.requires[0], child.line.subjects[0], fact.result.definition.ref, amount, item.unit
+        if key in covered:
+            parent, progress = covered[key]
+            # 分笔独有的联系人、地点或时限仍然需要单列。
+            if (all((who, link) in progress.contacts for who, link, _ in child.contacts)
+                    and child.locations.keys() <= progress.locations.keys()
+                    and child.deadlines.keys() <= parent.deadlines.keys() | progress.deadlines.keys()):
+                yield id(child)
+
+
 def _recommendations(report, outcomes):
     """只在同组待跟进项都能核准截止时点时指出先后，优先建议的依据带上全部参与排序的原件。"""
     by_fact = defaultdict(list)
@@ -604,9 +677,10 @@ def _recommendations(report, outcomes):
         f.selection and f.selection.unknown or isinstance(f.result, ObjectSet) and f.result.has_unknown
         for f in report.facts
     )
-    plan = dict(getattr(report, "follow_ups", ()))
     steps = [(o, _step(report, o)) for o in outcomes]
+    plan = _follow_up_plan(report, steps)
     chosen = {id(o): _selected_step(report, o, step, plan) for o, step in steps}
+    covered = set(_covered_reminders(outcomes, chosen, plan))
     # 只有实际交付的分笔动作才能取代整笔提醒。时限顺序仍按全部原件核实。
     links = _action_links(steps)
     active_links = _action_links((o, chosen[id(o)]) for o, _ in steps) if plan else links
@@ -627,6 +701,8 @@ def _recommendations(report, outcomes):
         for outcome, _ in group:
             step = chosen[id(outcome)]
             if not step or _specific_follow_up(outcome, active_links):
+                continue
+            if id(outcome) in covered and outcome is not earliest:
                 continue
             action, due = step
             lead = "建议"
@@ -686,7 +762,7 @@ def linked_outcomes(report):
     _missing_links(report, paths, index, outcomes, titles)
     for outcome in outcomes:
         if outcome.parts:
-            item = next(i for i in outcome.fact.result.evidence.items if i.key == outcome.parts.key)
+            item, _ = outcome.measurement
             outcome.line = outcome.parts.statement(report, outcome.line, item)
     directed = getattr(report, "follow_ups", ())
     advice = {id(o): a for o, a in _recommendations(report, outcomes)} if directed or "follow_up" in report.focus else {}

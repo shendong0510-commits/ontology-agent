@@ -35,10 +35,16 @@ class Progress:
     deadlines: dict = field(default_factory=dict)
     locations: dict[str, None] = field(default_factory=dict)
 
+    @property
+    def names(self):
+        """展示时合并称呼，判断两次跟进是否找同一方仍用原件和关系。"""
+        return dict.fromkeys(name for names in self.contacts.values() for name in names)
+
     def record(self, report, fact, node, row, names, own, covered):
         """保留获准业务文本及时间用途。分笔和主体共用同一组已核对的重复列。"""
         who = subject(node, row.key)
-        self.contacts.update(dict.fromkeys(names))
+        if names:
+            self.contacts[who, node.via.link.ref] = names
         if not own and not names and node.display:
             named = any(c.definition.get("role") == "name" or DefinitionRef(*c.ref) in report.focus
                         for c in node.display)
@@ -87,7 +93,7 @@ class Progress:
         labels = {who: title for who, title in labels.items() if title != part_name}
         for who in dict.fromkeys((*details, *labels)):
             yield "，".join(filter(None, (labels.get(who), *details.get(who, ()))))
-        yield from self.contacts
+        yield from self.names
 
 
 @dataclass
@@ -187,6 +193,12 @@ class Parts:
                        formula="。".join((line.formula.rstrip("。"), *formulas)) + "。",
                        gap=line.gap + "".join(gaps))
 
+    def pending(self, members=()):
+        """生成建议和收起重复提醒共用实际选中的待办分笔。"""
+        for part in self.check.parents:
+            if needs_check(part) and (not members or subject(self.proof.result, part.key) in members):
+                yield part, self.progress.get(part.key, Progress())
+
     def action(self, report, main, deadlines, measure, members=()):
         """按已核分笔给出下一步。点选部分成员不扩大到其他分笔或尚未明确归属的差额。"""
         what = relation(self.proof.result)
@@ -199,11 +211,8 @@ class Parts:
         actions = []
         if not members and self.check.difference and self.check.difference > 0:
             actions.append(f"落实剩余 {number(self.check.difference)} {main.unit}的{what}安排")
-        for part in self.check.parents:
-            if not needs_check(part) or members and subject(self.proof.result, part.key) not in members:
-                continue
-            progress = self.progress.get(part.key, Progress())
-            names = "、".join(progress.contacts)
+        for part, progress in self.pending(members):
+            names = "、".join(progress.names)
             who = f"向{names}" if names else ""
             name, _ = self._name(part)
             details = dict.fromkeys(value for _, value, role, _, _ in progress.fields.values() if role == "status")
@@ -219,7 +228,8 @@ class Parts:
                 if event_instant(when) > max(event_instant(due), event_instant(report.intent.as_of)):
                     late = f"。{label} {stamp(report, when)} 晚于{due_label} {stamp(report, due)}，确认能否提前或另行补足"
             if part.eligible is False:
-                action = f"{who}核对{name}还缺哪些条件才能计入“{measure}”"
+                amount = f"的 {number(part.baseline)} {part.unit}" if part.baseline is not None and part.unit else ""
+                action = f"{who}核对{name}{amount}还缺哪些条件才能计入“{measure}”"
             elif part.gap or part.difference is None:
                 action = f"{who}核对{name}的计入依据和单位"
             else:

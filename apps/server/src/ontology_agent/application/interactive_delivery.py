@@ -177,6 +177,8 @@ def project(report, ref, claim, *, object_link: ObjectLookup | None = None):
             if ids:
                 goal["summaryRefs"] = ids
         gaps = _limits(facts)
+        if getattr(report, "follow_ups", ()) and not any(c["kind"] == "advice" for c in claims):
+            gaps += "未能从所选记录中确定下一步。"
         if missing_total({f.handle: f for f in report.facts}, report.requested, report.focus):
             gaps += "尚未核实合计，以上仅列出已查记录。"
         if gaps or report.partial:
