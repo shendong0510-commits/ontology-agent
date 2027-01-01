@@ -81,17 +81,20 @@ class Projection:
             raise QuantityGap("invalid_items")
         return tuple(key for label, key in self._members[handle].items() if label in items)
 
-    def follow_ups(self, options, requested: dict[str, Finding], mapping: dict[str, str]) -> tuple:
-        """只按所选结果自己的已披露成员绑定跟进对象。显式空数组才允许整组，猜错行号不能扩大范围。"""
+    def follow_ups(self, options, requested: dict[str, Finding], mapping: dict[str, str]) -> tuple[tuple, bool]:
+        """返回可核实的跟进范围及是否有选择失效。坏选项既不能扩大为整组，也不取消其他有效点选。"""
         if type(options) is not list:
-            return ()
+            return (), True
         whole, selected = set(), {}
+        rejected = False
         for option in options:
             if (type(option) is not dict or option.keys() != {"ref", "items"}
                     or type(option["ref"]) is not str or type(option["items"]) is not list):
+                rejected = True
                 continue
             ref = mapping.get(option["ref"], option["ref"])
             if ref not in requested:
+                rejected = True
                 continue
             if not option["items"]:
                 whole.add(ref)
@@ -101,7 +104,12 @@ class Projection:
                     if type(item) is str and item in members:
                         target = subject(requested[ref].original, members[item])
                         selected.setdefault(ref, {})[target] = None
-        return tuple((h, () if h in whole else tuple(selected[h])) for h in requested if h in whole or h in selected)
+                    else:
+                        rejected = True
+            else:
+                rejected = True
+        choices = tuple((h, () if h in whole else tuple(selected[h])) for h in requested if h in whole or h in selected)
+        return choices, rejected
 
     def _show_members(self, fact: Finding) -> list[str]:
         """同一实键沿用匿名号，但可选的行按引用独立登记，不能借其他层的行号绕过摘要截取。"""

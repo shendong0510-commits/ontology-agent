@@ -1,16 +1,18 @@
 /* 工作台共用的颜色、交互态和布局。主列、导航和证据栏分别滚动。 */
-/* 灰阶、系统字体及导航尺寸对齐 Ontology Platform。输入框和浮层使用更亮的白色。 */
+/* 导航与平台沿用相同灰阶。证据选色与键盘焦点同色系，正文仍用深灰。 */
 :root {
   --ink: #1d1d1f;
   --dim: #57575c;
   --muted: #67676d;
-  --canvas: #fafafa;
+  --canvas: #fcfcfd;
   --rail: #f6f6f5;
   --hover: #efefee;
   --soft: #e8e8e6;
   --line: #ebebea;
   --edge: #d5d5d2;
   --focus: #005fcc;
+  --source: #165eae;
+  --source-tint: #e7f1ff;
   --measure: 760px;
   --gutter: 36px;
   --float: 0 6px 20px #1d1d1f19, 0 1px 3px #1d1d1f0f;

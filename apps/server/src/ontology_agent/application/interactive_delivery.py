@@ -118,17 +118,17 @@ def _summary(facts):
 def _limits(facts):
     """正文合并同一原因，单条原件保留完整缺项及其影响。"""
     # 收起辅助记录后，只在表下汇总可见行的缺项，避免同一列的缺项数比行数还多。
-    missing = [line for line, _ in facts if line.gap]
+    missing = [line for line, _ in facts if line.limitation]
     shown = [line for line in missing if not line.supporting or not line.subjects] or missing
     reasons = Counter(label for line in shown for label in dict.fromkeys(line.limits))
-    other = dict.fromkeys(line.gap for line in shown if not line.limits)
+    other = {line.advice_source or line.limitation: line.limitation for line in shown if not line.limits}
     details = "，".join(f"{n} 条{label}" for label, n in reasons.items())
-    return "".join(other) + (details + "。" if details else "")
+    return "".join(other.values()) + (details + "。" if details else "")
 
 
-def statements(report):
+def statements(report, *, gaps=None):
     """交付和行动接续共用原断言顺序及结构化来源，不反解析正文或公开编号。"""
-    lines = tuple(dict.fromkeys((*linked_outcomes(report), *pending_filters(report))))
+    lines = tuple(dict.fromkeys((*linked_outcomes(report, gaps=gaps), *pending_filters(report))))
     for i, line in enumerate(lines, 1):
         yield f"{report.prefix}_{i}", line
 
@@ -136,14 +136,16 @@ def statements(report):
 def project(report, ref, claim, *, object_link: ObjectLookup | None = None):
     """展示文本只由当前复核通过的结构化值产生，模型提供的自由文本不进入业务结论。"""
     claims, facts, refs, groups, sources = [], [], {}, {}, set()
-    for cid, line in statements(report):
+    unresolved = []
+    for cid, line in statements(report, gaps=unresolved):
         items = _items(line, cid, refs)
         if claim and claim != cid:
             continue
         if not items:
             continue
         if claim:
-            detail = dict(claimId=claim, items=items, formula=line.formula, limitations=[line.gap] if line.gap else [])
+            detail = dict(claimId=claim, items=items, formula=line.formula,
+                          limitations=[line.limitation] if line.limitation else [])
             if path := evidence_path(line, refs):
                 detail["lineage"] = path
             # 引用在各断言间复用，公开定位只对这次打开的原件逐条授权。
@@ -176,9 +178,7 @@ def project(report, ref, claim, *, object_link: ObjectLookup | None = None):
             goal["summary"] = summary
             if ids:
                 goal["summaryRefs"] = ids
-        gaps = _limits(facts)
-        if getattr(report, "follow_ups", ()) and not any(c["kind"] == "advice" for c in claims):
-            gaps += "未能从所选记录中确定下一步。"
+        gaps = _limits(facts) + "".join(unresolved)
         if missing_total({f.handle: f for f in report.facts}, report.requested, report.focus):
             gaps += "尚未核实合计，以上仅列出已查记录。"
         if gaps or report.partial:

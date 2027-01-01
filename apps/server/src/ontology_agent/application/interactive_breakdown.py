@@ -96,6 +96,16 @@ class Progress:
         yield from self.names
 
 
+@dataclass(frozen=True)
+class Action:
+    """可以单独引用的一项建议。催办时限按实际列和时刻核对，不能依赖显示名或分钟文本。"""
+
+    text: str
+    member: tuple = ()
+    alert: tuple = ()
+    warning: str = ""
+
+
 @dataclass
 class Parts:
     """已核分笔及各自的补查信息。同一对象可以服务多笔，已完成分笔不参与催办。"""
@@ -199,18 +209,19 @@ class Parts:
             if needs_check(part) and (not members or subject(self.proof.result, part.key) in members):
                 yield part, self.progress.get(part.key, Progress())
 
-    def action(self, report, main, deadlines, measure, members=()):
-        """按已核分笔给出下一步。点选部分成员不扩大到其他分笔或尚未明确归属的差额。"""
+    def actions(self, report, main, deadlines, measure, members=()):
+        """每个分笔和未归属差额各给一项建议。点选只覆盖该笔，不能顺带催办整组。"""
         what = relation(self.proof.result)
         if not self.check.parents:
             if members:
-                return ""
+                return
             if self.check.gap:
-                return f"核对{what}的关联记录，找出差额对应的分笔"
-            return f"确认这 {number(main.difference)} {main.unit}对应的{what}和预计补齐时间"
-        actions = []
+                yield Action(f"核对{what}的关联记录，找出差额对应的分笔")
+            else:
+                yield Action(f"确认这 {number(main.difference)} {main.unit}对应的{what}和预计补齐时间")
+            return
         if not members and self.check.difference and self.check.difference > 0:
-            actions.append(f"落实剩余 {number(self.check.difference)} {main.unit}的{what}安排")
+            yield Action(f"落实剩余 {number(self.check.difference)} {main.unit}的{what}安排")
         for part, progress in self.pending(members):
             names = "、".join(progress.names)
             who = f"向{names}" if names else ""
@@ -219,13 +230,15 @@ class Parts:
             details.update(progress.locations)
             if details:
                 name += f"（{'、'.join(details)}）"
-            limits = (*deadlines, *progress.deadlines.values())
+            limits = deadlines | progress.deadlines
             # 预测可能只代表中间环节。只有唯一、未过期且确实晚于时限的预测可用于建议。
             late = ""
+            alert = ()
             if len(limits) == 1 and len(progress.forecasts) == 1:
-                label, when = next(iter(progress.forecasts.values()))
-                due_label, due = limits[0]
+                (_, forecast), (label, when) = next(iter(progress.forecasts.items()))
+                (_, deadline), (due_label, due) = next(iter(limits.items()))
                 if event_instant(when) > max(event_instant(due), event_instant(report.intent.as_of)):
+                    alert = ((deadline.ref, event_instant(due)), (forecast.ref, event_instant(when)))
                     late = f"。{label} {stamp(report, when)} 晚于{due_label} {stamp(report, due)}，确认能否提前或另行补足"
             if part.eligible is False:
                 amount = f"的 {number(part.baseline)} {part.unit}" if part.baseline is not None and part.unit else ""
@@ -235,8 +248,8 @@ class Parts:
             else:
                 amount = f"{number(part.difference)} {part.unit}"
                 action = f"跟进{name}剩余的 {amount}，{who}确认何时能计入“{measure}”"
-                if not late and len(limits) == 1 and event_instant(limits[0][1]) > event_instant(report.intent.as_of):
-                    due = stamp(report, limits[0][1])
-                    action = f"跟进{name}剩余的 {amount}，{who}确认到 {due} 能计入“{measure}”的数量"
-            actions.append(action + late)
-        return "。".join(actions)
+                if not late and len(limits) == 1:
+                    _, due = next(iter(limits.values()))
+                    if event_instant(due) > event_instant(report.intent.as_of):
+                        action = f"跟进{name}剩余的 {amount}，{who}确认到 {stamp(report, due)} 能计入“{measure}”的数量"
+            yield Action(action, subject(self.proof.result, part.key), alert, late)

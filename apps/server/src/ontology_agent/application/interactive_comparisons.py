@@ -48,13 +48,15 @@ def _operand(report, fact, field, *, op, instant, titles):
         node = fact.level(field.definition["objectType"]) if isinstance(field, DefinitionDetail) else data
         source = fact
     rows = {row.key: row for row in node.rows}
-    label = _field_name(fact, field)
     via = relation(node)
+    identity = op == "equal" and not derived and (not field or field == node.owner.primary_key)
+    label = via if identity else _field_name(fact, field)
+    fields = {c.ref.ref: column_key(c) for c in (*node.display, *visible(report, fact, node))} if identity else {}
 
-    def describe(operand, keys):
+    def describe(operand, keys, captions):
         row = rows[operand.key]
-        title = titles.name(node, row)
         if derived:
+            title = titles.name(node, row)
             proof = lines[row.key].evidence
             value = operand.value
             if value is None:
@@ -70,15 +72,25 @@ def _operand(report, fact, field, *, op, instant, titles):
                 proof = sources(report, node, (row.key,), fact=fact, anchor=keys[0])
             else:
                 proof = _basis(report, fact, node, row)
+            if identity:
+                # 身份对照不能借普通列表的页序或重名序号补名。另查来的区分值带回自己的原件。
+                heading = via
+                for i, part in enumerate(captions):
+                    text = f"{part.label} {part.text}" if part.label else part.text
+                    heading += f"（{text}）" if i or part.label else f" {text}"
+                    extra = part.proof
+                    if extra.node is not node and row.properties.get(fields.get(part.field)) in (None, ""):
+                        anchor = extra.anchor or (keys[0] if len(keys) == 1 else None)
+                        proof = (*proof, *sources(report, extra.node, (extra.key,), fact=extra.fact, anchor=anchor))
+                return heading, proof
             proof = (*proof, *titles.evidence(node, row))
             own = keys == ((node.owner.detail.ref, row.key),)
             if op == "equal":
-                # 比较对象身份时只能借已核的业务称呼。比较属性时，不能拿对象名顶替不可展示的原值。
-                if not field or field == node.owner.primary_key:
-                    return f"{via} {title}", proof
+                # 比较属性时，不能拿对象名顶替不可展示的原值。
                 text = comparison_value(report, fact, node, row, field)
                 name = label if own else f"{via}的{label}"
                 return f"{name} {text}" if text else name, proof
+            title = titles.name(node, row)
             heading = f"{via} {title}"
             if instant or field in visible(report, fact, node):
                 owner = "" if own and instant else heading + " 的"
@@ -100,7 +112,7 @@ def _operand(report, fact, field, *, op, instant, titles):
             heading += "（" + "，".join(qualifiers) + "）"
         return heading, proof
 
-    return node, label, describe
+    return node, label, describe, identity
 
 
 def _amount(values):
@@ -137,6 +149,7 @@ def show_comparison(report, fact, *, titles=None):
     titles = titles or SubjectTitles(report)
     sides = [_operand(report, refs[key], field, op=data.op, instant=data.time_difference, titles=titles)
              for key, field in zip(fact.requires, fact.operands)]
+    identity = all(side[3] for side in sides)
     same, compared = [], []
     for item in data.items:
         targets = tuple((item.owner.detail.ref, key) for key in item.keys)
@@ -147,13 +160,17 @@ def show_comparison(report, fact, *, titles=None):
         title = "、".join(titles.name(root, r) for r in members)
         prefix = f"{title}，" if title else ""
         parts, proof = [], []
-        for (node, label, describe), inputs in zip(sides, (item.left, item.right)):
+        names = titles.comparison_labels(item) if identity else ((), ())
+        for (_, label, describe, _), inputs, captions in zip(sides, (item.left, item.right), names):
             values = []
             for value in inputs:
-                name, records = describe(value, targets)
+                name, records = describe(value, targets, captions)
                 values.append(name)
                 proof.extend(records)
-            parts.append("、".join(values) or f"{label}未核实")
+            if identity and item.gap and inputs:
+                parts.append(f"{label} {len(inputs)} 条")
+            else:
+                parts.append("、".join(values) or f"{label}未核实")
         if not proof and root and item.keys:
             proof.extend(sources(report, root, item.keys))
         for member in members:
@@ -177,10 +194,14 @@ def show_comparison(report, fact, *, titles=None):
             status = "一致" if value else "不同"
             # 不假定两项的时间顺序。用发布标签将真实值与各自一侧配对，在多行表中也保留它们。
             labels = "与".join(side[1] for side in sides)
-            pair = " 与 ".join(parts)
+            if identity and sides[0][1] == sides[1][1]:
+                labels = f"两侧的{sides[0][1]}"
+            pair = "与".join(parts) if identity else " 与 ".join(parts)
+            if identity and not any(names):
+                pair = labels
             fields = (("核对项", pair), ("结果", status))
             highlight = ("核对项", labels)
-            text = f"{prefix}{pair} {status}。"
+            text = f"{prefix}{pair}{status}。" if identity else f"{prefix}{pair} {status}。"
             formula = "逐笔核对同一来源下的两项记录。"
             proof.append(Record((title or "逐项核对") + " · " + status, pairs, formula, targets))
             compared.extend(proof)
@@ -235,7 +256,10 @@ def show_comparison(report, fact, *, titles=None):
             text += "，".join(parts) + "。"
             proof.append(Record((title or "本组") + " · 核算", pairs, formula, targets))
             highlight = fields[0]
-        line = Statement(text, tuple(dict.fromkeys(proof)), formula, subjects=targets,
+        identity_columns = tuple(
+            (subject(c.proof.node, c.proof.key), c.field) for group in names for c in group if c.field
+        )
+        line = Statement(text, tuple(dict.fromkeys(proof)), formula, subjects=targets, identity_columns=identity_columns,
                          title=title, fields=fields, lead=lead or text, named_sources=named_sources, highlight=highlight)
         if data.op == "equal" and value is True and len(data.items) > 1:
             same.append(line)

@@ -5,9 +5,6 @@
 .run-result > .claim-line:first-child .inline-claim,
 .run-result > h2 + .claim-line .inline-claim { font-weight:600; }
 .run-result .result-summary .process { font-weight:400; }
-.run-result .inline-claim:focus-visible sup,.run-result .row-claim:focus-visible sup {
-  color:white; background:var(--ink);
-}
 .run-result .fact-scroll { margin:12px 0; overflow-x:auto; }
 .run-result .fact-scroll:focus-visible { outline:2px solid var(--focus); outline-offset:2px; }
 .run-result .fact-scroll .breakdown tr > * {
@@ -21,8 +18,8 @@
 .run-result .row-claim:focus-visible::after { outline:2px solid var(--focus); outline-offset:-2px; }
 /* 单元格跳转独立于整行的原件入口，正文仍能直接读到每笔全文。 */
 .run-result .note-link {
-  position:relative; z-index:1; color:var(--dim); font-weight:400;
-  text-decoration:underline; text-underline-offset:4px; text-decoration-color:var(--edge);
+  position:relative; z-index:1; color:var(--source); font-weight:500;
+  text-decoration:underline; text-underline-offset:4px; text-decoration-color:currentColor;
 }
 .run-result .breakdown .note-link::after { content:none; }
 .run-result .result-summary .note-link { margin-left:10px; font-size:.87rem; white-space:nowrap; }

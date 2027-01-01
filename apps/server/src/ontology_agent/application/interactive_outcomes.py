@@ -11,7 +11,7 @@ from ontology_agent.domain.selection import DefinitionRef
 
 from .derive_facts import Compared, Evaluated, Measured
 from .gap_reads import needs_check
-from .interactive_breakdown import Parts, location
+from .interactive_breakdown import Action, Parts, location
 from .interactive_comparisons import _amount, show_comparison
 from .interactive_values import (
     Statement, SubjectTitles, business_columns, cells, focused_labels, identity, lineage, link_origin, relation, role_of,
@@ -77,11 +77,21 @@ class Outcome:
             done.update(subject(self.parts.proof.result, p.key) for p in self.parts.check.parents if not needs_check(p))
         return done
 
+    @cached_property
+    def timing(self):
+        """保留触发提醒的两个原始时刻和时间用途，合并时不能只看显示出来的截止时间。"""
+        data = self.fact.result
+        key = self.line.subjects[0][1]
+        return _rule_times(self, next(i for i in data.items if i["key"] == key))
+
     def covered_columns(self, node, row, own):
         """只收起按实键核准、已在判断中给出的原值。不同用途的同值列仍分别列出。"""
         result = self.fact.result
         if own and isinstance(result, Measured):
             return (result.binding.rule.baseline.ref.ref,)
+        if self.line.identity_columns:
+            target = subject(node, row.key)
+            return tuple(column for member, column in self.line.identity_columns if member == target)
         if isinstance(result, Compared) and (result.time_difference or result.op in ("equal", "coverage")):
             for item in result.items:
                 if item.gap or self.line.subjects != tuple((item.owner.detail.ref, k) for k in item.keys):
@@ -480,10 +490,12 @@ def _rule_times(outcome, item):
         roles[key] = docs[ref].get("role", supplied.get(ref))
     if roles[related.left] not in ("deadline", "plannedTime") or roles[related.right] not in ("forecast", "actualTime"):
         return None
-    return (item["inputs"][related.left]["value"], roles[related.left], roles[related.right])
+    pair = tuple((inputs[key]["source"]["aggregate"]["value"], event_instant(item["inputs"][key]["value"]))
+                 for key in (related.left, related.right))
+    return item["inputs"][related.left]["value"], roles[related.left], roles[related.right], pair
 
 
-def _step(report, outcome, members=()):
+def _step(report, outcome):
     """只根据该笔已核事实提出下一步，不能把未核数量写成确定差额或已分配量。"""
     fact, line = outcome.fact, outcome.line
     data = fact.result
@@ -524,23 +536,11 @@ def _step(report, outcome, members=()):
         item, amount = outcome.measurement
         if amount is None or amount <= 0:
             return None
-        if outcome.parts:
-            measure = data.definition.definition["measure"]["name"]
-            action = outcome.parts.action(report, item, tuple(outcome.deadlines.values()), measure, members)
-            if action:
-                # 整笔联系人只接收本笔的缺口。单独点选分笔时不能捎带催办整笔。
-                if contacts and not members:
-                    action += f"。{who}通报还差 {number(amount)} {item.unit}，确认补足安排"
-                return action, deadline
-            if members:
-                return None
         action = f"确认{title}还差的 {number(amount)} {item.unit}何时能补齐"
     elif isinstance(data, Evaluated):
-        item = next(i for i in data.items if i["key"] == key)
-        times = _rule_times(outcome, item)
-        if not times:
+        if not outcome.timing:
             return None
-        limit, role, actual = times
+        limit, role, actual, _ = outcome.timing
         deadline = limit if role == "deadline" else None
         when = stamp(report, limit)
         action = (f"确认{title}能否提前至 {when}，若赶不上，落实备选安排"
@@ -589,136 +589,256 @@ def _specific_follow_up(outcome, links):
 
 
 def _follow_up_plan(report, steps):
-    """原记录可能已并入判断。只在同一笔的直接依赖中补回唯一可用的建议，不借同名记录或旁支。"""
+    """按所选结果和实键解析范围。原记录、差额只能指向直接依赖的唯一判断，不能顺延到同名行。"""
     plan = dict(getattr(report, "follow_ups", ()))
     if not plan:
-        return plan
-    actions, by_input = set(), defaultdict(set)
+        return {}, set()
+    direct, active, by_input = set(), set(), defaultdict(set)
     for outcome, step in steps:
-        if not step or not isinstance(outcome.fact.result, (Measured, Evaluated)):
+        fact = outcome.fact
+        if not isinstance(fact.result, (Measured, Evaluated)) or not outcome.line.subjects:
             continue
-        fact, member = outcome.fact, outcome.line.subjects[0]
-        actions.add((fact.handle, member))
+        member = outcome.line.subjects[0]
+        direct.add((fact.handle, member))
+        if step:
+            active.add((fact.handle, member))
         for source in fact.requires:
             by_input[source, member].add(fact.handle)
         if outcome.parts:
             proof = outcome.parts.proof
-            for part, _ in outcome.parts.pending():
-                by_input[proof.requires[-1], subject(proof.result, part.key)].add(proof.handle)
+            # 已结清的分笔也有真实的跟进结果。仅登记待办会让它被误判为缺少依据。
+            for part in outcome.parts.check.parents:
+                target = subject(proof.result, part.key)
+                by_input[proof.requires[-1], target].add(proof.handle)
+                if step and needs_check(part):
+                    active.add((proof.handle, target))
 
-    inferred = defaultdict(set)
+    inferred, resolved = defaultdict(set), set()
     for fact in report.facts:
         if fact.handle not in plan or not fact.original:
+            continue
+        if fact.breakdown and not plan[fact.handle]:
+            # 分解只对正差额查分笔。整组还包括由主量直接证实无需补足的主体。
+            inferred[fact.requires[0]] = set()
+            resolved.add((fact.handle, None))
             continue
         difference = isinstance(fact.result, Compared) and fact.result.op == "difference"
         if not difference and fact.kind != "read_set":
             continue
         members = plan[fact.handle] or (subject(fact.original, k) for k in fact.original.keys)
         for member in members:
-            if difference:
-                candidates = {h for h in fact.requires if (h, member) in actions}
-            else:
-                candidates = by_input.get((fact.handle, member), ())
+            candidates = ({h for h in fact.requires if (h, member) in direct} if difference
+                          else by_input.get((fact.handle, member), ()))
+            candidates = {h for h in candidates if (h, member) in active} or candidates
             if len(candidates) == 1:
                 handle, = candidates
-                if handle not in plan:  # 直接点选了判断时，原记录不能扩大其成员范围。
+                # 直接点选了判断时，原记录不能扩大其成员范围。
+                if handle in plan and plan[handle] and member not in plan[handle]:
+                    continue
+                if handle not in plan:
                     inferred[handle].add(member)
-    return plan | inferred
+                resolved.add((fact.handle, member))
+    return inferred | plan, resolved
 
 
-def _selected_step(report, outcome, step, plan):
-    """选择只决定交付哪条建议。分解结果按分笔实键选，不能把未选中或已结清的分笔扩大到整笔。"""
-    if not step or not plan:
-        return step
+def _scope(outcome, plan):
+    """None 表示未选，空元组表示整笔，其余只包含该笔被点选的分笔实键。"""
+    if not plan:
+        return ()
     if outcome.parts and outcome.parts.proof.handle in plan:
-        parts = plan[outcome.parts.proof.handle]
+        proof = outcome.parts.proof
+        parts = plan[proof.handle]
         if not parts:
-            return step
-        if any(subject(outcome.parts.proof.result, p.key) in parts for p in outcome.parts.check.parents):
-            return _step(report, outcome, parts)
+            return ()
+        selected = tuple(subject(proof.result, p.key) for p in outcome.parts.check.parents
+                         if subject(proof.result, p.key) in parts)
+        if selected:
+            return selected
     members = plan.get(outcome.fact.handle)
-    if members is not None and (not members or set(outcome.line.subjects).issubset(members)):
-        return step
+    if members is not None and (not members or outcome.line.subjects and set(outcome.line.subjects).issubset(members)):
+        return ()
 
 
-def _covered_reminders(outcomes, chosen, plan):
-    """整笔已逐项说明怎么跟进时，只收起同一来源、口径和数量的笼统催办。"""
-    covered = {}
-    for parent in outcomes:
-        if not parent.parts or not chosen[id(parent)]:
-            continue
-        proof = parent.parts.proof
-        for part, progress in parent.parts.pending(plan.get(proof.handle, ())):
-            amount = part.baseline if part.eligible is False else part.difference
-            for source in (proof.handle, proof.requires[-1]):
-                key = source, subject(proof.result, part.key), proof.breakdown.definition.ref, amount, part.unit
-                covered[key] = parent, progress
-    if not covered:
+def _actions(report, outcome, step, members):
+    """先核实整笔是否有待办，再分项展示。选中已结清分笔时不能退回整笔催办。"""
+    if not step or members is None:
+        return ()
+    if not outcome.parts:
+        return (Action(step[0]),)
+    item, _ = outcome.measurement
+    measure = outcome.fact.result.definition.definition["measure"]["name"]
+    actions = tuple(outcome.parts.actions(report, item, outcome.deadlines, measure, members))
+    if members:
+        return actions
+    # 整笔的直接联系人只接收该笔的总缺口。不能把某个分笔的联系人当作整笔负责人。
+    if not actions or outcome.contacts:
+        return (*actions, Action(step[0]))
+    return actions
+
+
+def _explain_inactive(outcome, members):
+    """区分已核实无需跟进和无法确定行动。沿用原件、表格和单笔直答，让限制紧邻相应事项。"""
+    line, data = outcome.line, outcome.fact.result
+    if line.gap:
         return
+    closed = ""
+    if members:
+        names = [outcome.parts._name(p)[0] for p in outcome.parts.check.parents
+                 if subject(outcome.parts.proof.result, p.key) in members and not needs_check(p)]
+        if len(names) == len(members):
+            closed = f"{'、'.join(names)}已达到基准，无需跟进"
+    elif isinstance(data, Measured) and line.subjects and data.evidence.items:
+        _, amount = outcome.measurement
+        if amount is not None and amount <= 0:
+            closed = "已无待补差额，无需跟进"
+    elif isinstance(data, Compared) and data.op == "equal":
+        if line.matched or any(i.value is True and tuple((i.owner.detail.ref, k) for k in i.keys) == line.subjects
+                               for i in data.items):
+            closed = "两项一致，无需排查差异"
+    elif isinstance(data, Evaluated) and data.items and line.subjects:
+        if data.related and any(i["key"] == line.subjects[0][1]
+                                and i["outputs"][data.related.output].get("value") is False for i in data.items):
+            closed = "未触发时限提醒，无需催办"
+        else:
+            # 规则能核实某个状态，不代表它也规定了处理方法。同笔的其他依据仍可支持具体行动。
+            rule = data.rule.function
+            name = rule.definition.get("name")
+            label = f"「{name.strip()}」" if isinstance(name, str) and name.strip() else "这项判断"
+            outcome.line = replace(line, advice_gap=f"仅凭{label}不能确定后续处理。",
+                                   advice_source=DefinitionRef(*rule.ref))
+            return
+    reason = "缺少待办状态或处理依据，无法确定下一步" if line.subjects else "未核实可跟进的对象"
+    text = closed or reason
+    gap = "" if closed else (f"{line.title}，" if line.title else "") + reason + "。"
+    outcome.line = replace(line, text=line.text + text + "。", advice_gap=gap,
+                           fields=(*line.fields, ("跟进", text)) if line.fields else (),
+                           lead=line.lead + text + "。" if line.lead and not line.fields else line.lead)
+
+
+def _earliest(report, group):
+    """时限按整组核实。只检查决定这组候选的实际来源，不让独立目标的缺项改变本组次序。"""
+    if report.partial or len(group) < 2 or not all(step and step[1] for _, step in group):
+        return None
+    fact = group[0][0].fact
+    if {s for o, _ in group for s in o.line.subjects} != {subject(fact.original, k) for k in fact.original.keys}:
+        return None
+    facts = {f.handle: f for f in report.facts}
+    if fact.handle not in facts:
+        return None
+    for source in relied_on(facts, (fact.handle,)):
+        node = source.result
+        if source.subset or source.selection and source.selection.unknown:
+            return None
+        if isinstance(node, ObjectSet) and (node.has_unknown or any(
+            reason == "unresolved" for layer in chain(node) for _, reason in layer.gaps
+        )):
+            return None
+    # 同一函数的输入已随签名核验。普通列即使名称相同，也必须是同一个已发布的时间用途。
+    if not isinstance(fact.result, Evaluated) and len({ref for o, _ in group for _, ref in o.deadlines}) != 1:
+        return None
+    times = [event_instant(step[1]) for _, step in group]
+    first = min(times)
+    if times.count(first) == 1:
+        return group[times.index(first)][0]
+
+
+def _covered_reminders(outcomes, chosen):
+    """只在确有该笔行动、执行条件一致且没有独立责任范围时合并。保留另一种口径或不同的时限。"""
+    parts = defaultdict(list)
+    for parent in outcomes:
+        if parent.parts:
+            for action in chosen[id(parent)]:
+                if action.member:
+                    parts[action.member].append((parent, action))
     for child in outcomes:
         fact = child.fact
-        if child.parts or not chosen[id(child)] or not isinstance(fact.result, Measured) or not fact.requires:
+        if child.parts or not chosen[id(child)] or not isinstance(fact.result, (Measured, Evaluated)):
             continue
-        item, amount = child.measurement
-        key = fact.requires[0], child.line.subjects[0], fact.result.definition.ref, amount, item.unit
-        if key in covered:
-            parent, progress = covered[key]
-            # 分笔独有的联系人、地点或时限仍然需要单列。
-            if (all((who, link) in progress.contacts for who, link, _ in child.contacts)
-                    and child.locations.keys() <= progress.locations.keys()
-                    and child.deadlines.keys() <= parent.deadlines.keys() | progress.deadlines.keys()):
-                yield id(child)
+        member, = child.line.subjects
+        if len(parts[member]) != 1:
+            continue
+        parent, action = parts[member][0]
+        proof = parent.parts.proof
+        part, progress = next(parent.parts.pending((member,)))
+        if (not all(progress.contacts.get((who, link)) == names for (who, link, _), names in child.contacts.items())
+                or not child.locations.keys() <= progress.locations.keys()
+                or not child.deadlines.keys() <= parent.deadlines.keys() | progress.deadlines.keys()):
+            continue
+        if isinstance(fact.result, Measured):
+            item, amount = child.measurement
+            expected = part.baseline if part.eligible is False else part.difference
+            if (not fact.requires or fact.requires[0] not in (proof.handle, proof.requires[-1])
+                    or fact.result.definition.ref != proof.breakdown.definition.ref
+                    or amount != expected or item.unit != part.unit):
+                continue
+        else:
+            # 事后影响、计划时点、不同预测以及不同列的同一时刻均是独立判断。
+            _, role, actual, pair = child.timing
+            if (role, actual) != ("deadline", "forecast") or pair != action.alert:
+                continue
+        yield child, parent, action
 
 
-def _recommendations(report, outcomes):
-    """只在同组待跟进项都能核准截止时点时指出先后，优先建议的依据带上全部参与排序的原件。"""
-    by_fact = defaultdict(list)
-    incomplete = report.partial or any(
-        f.selection and f.selection.unknown or isinstance(f.result, ObjectSet) and f.result.has_unknown
-        for f in report.facts
-    )
+def _recommendations(report, outcomes, *, gaps=None):
+    """按所求范围逐笔判断能否交付，按完整候选组排序。合并催办时被合并项的原件随建议一起展开。"""
     steps = [(o, _step(report, o)) for o in outcomes]
-    plan = _follow_up_plan(report, steps)
-    chosen = {id(o): _selected_step(report, o, step, plan) for o, step in steps}
-    covered = set(_covered_reminders(outcomes, chosen, plan))
-    # 只有实际交付的分笔动作才能取代整笔提醒。时限顺序仍按全部原件核实。
+    plan, resolved = _follow_up_plan(report, steps)
+    chosen, by_fact = {}, defaultdict(list)
     links = _action_links(steps)
-    active_links = _action_links((o, chosen[id(o)]) for o, _ in steps) if plan else links
     for outcome, step in steps:
-        if step and _specific_follow_up(outcome, links):
-            step = None
-        by_fact[outcome.fact.handle].append((outcome, step))
-    for group in by_fact.values():
-        earliest = None
-        # 即使每笔各有一个时限，不同列也不构成同一比较标准。规则判断只比较同一份发布的输入。
-        standards = {ref for o, _ in group if not isinstance(o.fact.result, Evaluated) for _, ref in o.deadlines}
-        if len(group) > 1 and len(standards) <= 1 and not incomplete and all(
-            step and step[1] and not o.line.gap and not getattr(o.fact, "subset", False) for o, step in group
-        ):
-            times = [event_instant(step[1]) for _, step in group]
-            if times.count(min(times)) == 1:
-                earliest = group[times.index(min(times))][0]
-        for outcome, _ in group:
-            step = chosen[id(outcome)]
-            if not step or _specific_follow_up(outcome, active_links):
-                continue
-            if id(outcome) in covered and outcome is not earliest:
-                continue
-            action, due = step
-            lead = "建议"
+        members = _scope(outcome, plan)
+        actions = chosen[id(outcome)] = _actions(report, outcome, step, members)
+        if members is not None:
+            own = {(outcome.fact.handle, s) for s in outcome.line.subjects or (None,)}
+            if not actions and not outcome.line.supporting and not own <= resolved:
+                _explain_inactive(outcome, members)
+            resolved.update(own)
+            if outcome.parts:
+                proof = outcome.parts.proof
+                resolved.add((proof.handle, None))
+                resolved.update((proof.handle, member) for member in members)
+        by_fact[outcome.fact.handle].append((outcome, None if step and _specific_follow_up(outcome, links) else step))
+
+    # 未能唯一归属的点选只在目标上报缺，不能把缺项或它的原件挂到另一笔判断。
+    if gaps is not None and plan:
+        handled = {h for h, _ in resolved}
+        if any(h not in handled or any((h, m) not in resolved for m in members) for h, members in report.follow_ups):
+            gaps.append("部分所选记录无法对应到独立的跟进事项。")
+    active = _action_links((o, chosen[id(o)]) for o, _ in steps)
+    priority = {id(first): group for group in by_fact.values() if (first := _earliest(report, group))}
+    merged, covered, prioritized = defaultdict(list), set(), set()
+    for child, parent, action in _covered_reminders(outcomes, chosen):
+        if id(child) in priority:
+            # 独立规则的优先级只在它的比较组内成立。保留该提醒，分笔只说核量安排。
+            if isinstance(child.fact.result, Evaluated):
+                prioritized.add((id(parent), action.member))
+        else:
+            merged[id(parent), action.member].append(child.line)
+            covered.add(id(child))
+    for outcome, step in steps:
+        if id(outcome) in covered or _specific_follow_up(outcome, active):
+            continue
+        for i, action in enumerate(chosen[id(outcome)]):
             line = outcome.statement()
-            if outcome is earliest:
-                # 时限判断的动作已点明目标时刻。
-                when = "" if isinstance(outcome.fact.result, Evaluated) else f"（{stamp(report, due)}）"
+            for child in merged[id(outcome), action.member]:
+                line = _merge(line, child)
+            lead = "建议"
+            first = i == 0 and id(outcome) in priority
+            if first:
+                when = "" if isinstance(outcome.fact.result, Evaluated) else f"（{stamp(report, step[1])}）"
                 lead = f"截止时间最早{when}，建议先"
-                proof = tuple(dict.fromkeys(p for o, _ in group for p in o.line.evidence))
+                records = (p for o, _ in priority[id(outcome)] for p in o.line.evidence)
+                proof = tuple(dict.fromkeys((*line.evidence, *records)))
                 line = replace(line, evidence=proof, formula=line.formula.rstrip("。") + "。比较本组各笔的截止时间。")
             if outcome.parts and line.title:
                 lead = f"{line.title}，{lead}"
-            yield outcome, replace(line, kind="advice", text=lead + action + "。", priority=outcome is earliest)
+            warning = "" if (id(outcome), action.member) in prioritized else action.warning
+            targets = (action.member,) if action.member else line.subjects
+            yield outcome, replace(line, kind="advice", text=lead + action.text + warning + "。",
+                                   subjects=targets, priority=first)
 
 
-def linked_outcomes(report):
+def linked_outcomes(report, *, gaps=None):
     """主项先给判断，补充事实按每笔归属并入。真实截取的子集单独标明范围。"""
     facts = {f.handle: f for f in report.facts}
     # 同时选中合计与输入时，原始行已在该组的证据里。另行点名了其他事实列则保留原请求。
@@ -765,7 +885,10 @@ def linked_outcomes(report):
             item, _ = outcome.measurement
             outcome.line = outcome.parts.statement(report, outcome.line, item)
     directed = getattr(report, "follow_ups", ())
-    advice = {id(o): a for o, a in _recommendations(report, outcomes)} if directed or "follow_up" in report.focus else {}
+    advice = defaultdict(list)
+    if directed or "follow_up" in report.focus:
+        for outcome, action in _recommendations(report, outcomes, gaps=gaps):
+            advice[id(outcome)].append(action)
     order = {handle: i for i, handle in enumerate(report.requested)}
     if "total" in report.focus:
         # 合计排在所选输入之前，额外点名的列仍按原请求展示。独立结果保留原次序。
@@ -776,7 +899,7 @@ def linked_outcomes(report):
     def position(o):
         step = advice.get(id(o))
         rank = 0 if o.primary else order.get(o.fact.handle, len(order))
-        return o.line.matched, rank, o.fact.handle not in group_inputs, not (step and step.priority)
+        return o.line.matched, rank, o.fact.handle not in group_inputs, not (step and step[0].priority)
 
     for outcome in sorted(outcomes, key=position):
         key = outcome.line.group or outcome.fact.handle
@@ -795,5 +918,4 @@ def linked_outcomes(report):
                            title="所选记录中，" + line.title if line.title else "",
                            formula="仅核对本次选中的部分记录。" + line.formula)
         yield line
-        if id(outcome) in advice:
-            yield advice[id(outcome)]
+        yield from advice.get(id(outcome), ())

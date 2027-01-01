@@ -25,6 +25,36 @@ class TitleSource:
     anchor: tuple | None = None
 
 
+@dataclass(frozen=True, repr=False)
+class ComparisonLabel:
+    """身份对照可用的一个称呼或区分值。普通区分值须连同发布列名展示。"""
+
+    text: str
+    proof: TitleSource
+    field: str = ""
+    label: str = ""
+
+
+def distinguish(left, right, *, same):
+    """优先取两端的真实名称。重名或缺名时只用两端同列的不同值区分，不能靠返回序号。"""
+    first = next((c for c in left if not c.label), None)
+    if same:
+        return ((first,), (first,)) if first else ((), ())
+    second = next((c for c in right if not c.label), None)
+    if first and second and first.text != second.text:
+        return (first,), (second,)
+    other = {c.field: c for c in right}
+    for a in left:
+        b = other.get(a.field)
+        if b and a.text != b.text:
+            if first and second and first is not a and second is not b:
+                return (first, a), (second, b)
+            return (a,), (b,)
+    if first and second:
+        return (), ()
+    return ((first,) if first else (), (second,) if second else ())
+
+
 @dataclass(repr=False)
 class TitleOptions:
     """同一主体重复出现在补查中时，保留各项原值的第一份来源。关联候选还须区分实键。"""

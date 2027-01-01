@@ -10,8 +10,10 @@ from ontology_agent.domain.selection import DefinitionRef
 
 from .batch_review import _conditions, _gap
 from .business_sources import BusinessSources
-from .derive_facts import Evaluated, Measured
-from .interactive_titles import TitleOptions, TitleSource, aliases, settled_links, subject, title_path
+from .derive_facts import Compared, Evaluated, Measured
+from .interactive_titles import (
+    ComparisonLabel, TitleOptions, TitleSource, aliases, distinguish, settled_links, subject, title_path,
+)
 from .local_names import OutputRef
 from .measure_lookup import key as business_key
 from .object_plan import moment
@@ -76,6 +78,17 @@ class Statement:
     named_sources: tuple = ()
     # 单笔直答和正文共用核算时确认的计入笔数，不额外增加明细表列。
     inclusion_note: str = ""
+    # 身份对照已展示的对象和列。只用于收起同一笔的重复字段，不进入工作台。
+    identity_columns: tuple = ()
+    # 缺少行动依据会影响回答完整性，但不使已核实的事实主体失去追问资格。
+    advice_gap: str = ""
+    # 同一发布规则对多笔记录的行动限制只汇总一次，不能凭名称合并不同依据。
+    advice_source: DefinitionRef | None = None
+
+    @property
+    def limitation(self) -> str:
+        """正文和原件都展示两类缺口，追问核对事实时只看 gap。"""
+        return self.gap + self.advice_gap
 
 
 def stamp(report, raw, *, detail=False):
@@ -404,19 +417,22 @@ def _source(report, fact):
 
 
 def _title_columns(report, fact, node, bridges):
-    """仅从当前层实际选择且获准展示的列补名。单独的时限、筛选条件和关联键都不是名称。"""
+    """只在本层已获准的显示列与选中列里取名。普通文本可区分同名对象，不能独自充当名称。"""
     allowed = _granted(node)
     right = node.permits_used[-1].right
     units = {c.definition.get("unitProperty") for c in node.columns}
-    for column in visible(report, fact, node):
+    for column in (*node.display, *visible(report, fact, node)):
         ref, doc = DefinitionRef(*column.ref), column.definition
-        if ref not in allowed or ref == right.plant or ref.ref in units or column.ref in bridges:
+        if (ref not in allowed or ref == right.plant or ref.ref in units or column.ref in bridges
+                or column.ref == node.owner.primary_key.ref):
             continue
         role = role_of(node, column)
         if role == "deadline" and doc["baseType"] == "timestamp":
-            yield column
-        if doc["baseType"] == "string" and (role == "name" or not role and doc.get("searchable")):
-            yield column
+            yield column, "deadline"
+        elif role == "code" and doc["baseType"] in ("string", "integer"):
+            yield column, "code"
+        elif doc["baseType"] == "string" and role in (None, "name"):
+            yield column, "name" if role == "name" or doc.get("searchable") or column in node.display else "detail"
 
 
 class SubjectTitles:
@@ -426,6 +442,7 @@ class SubjectTitles:
         self.report = report
         self.adjacent = linked_keys(report.facts)
         self._names, self._sources, self._proof, self._positions = {}, {}, {}, {}
+        self._labels = {}
         facts = [f for f in report.facts if isinstance(f.result, ObjectSet)]
         groups = {id(g): g.result for f in report.facts for g in f.groups}
         # 补查可以复用同一原页。缺页或夹入其他发布、快照时不能在不同查询间补名。
@@ -434,6 +451,8 @@ class SubjectTitles:
             return
         bridges, settled = _bridges(report), settled_links(report.facts)
         candidates = defaultdict(TitleOptions)
+        compare = any(isinstance(f.result, Compared) and f.result.op == "equal" for f in report.facts)
+        labels = defaultdict(dict)
         numbered = set()
         for fact in facts:
             levels = title_path(fact)
@@ -457,17 +476,26 @@ class SubjectTitles:
                     if caption:
                         choices.direct.setdefault(caption, proof)
                         for c in node.display:
-                            if (text := raw.get(column_key(c))) and (short := _short_name(node, c, str(text))):
+                            if (c.ref not in bridges and (text := raw.get(column_key(c)))
+                                    and (short := _short_name(node, c, str(text)))):
                                 scoped[target] = short
-                    for col in columns:
+                    for col, kind in columns:
                         value = raw.get(column_key(col))
-                        if not isinstance(value, str) or not value.strip():
+                        if value is None or not str(value).strip():
                             continue
-                        if col.definition["baseType"] == "timestamp":
+                        if kind == "deadline":
                             if event_instant(value):
                                 choices.deadlines.setdefault(stamp(report, value), proof)
-                        elif value != row.key and value not in self.adjacent.get(target, ()):
+                            continue
+                        if value == row.key or value in self.adjacent.get(target, ()):
+                            continue
+                        if kind == "name" and col not in node.display:
                             choices.names.setdefault(value, proof)
+                        if compare and value not in row.origins:
+                            text = _short_name(node, col, str(value)) or str(value).strip()
+                            label = col.definition["name"] if kind == "detail" else ""
+                            part = ComparisonLabel(text, proof, col.ref.ref, label)
+                            labels[target].setdefault(col.ref, {}).setdefault(text, part)
             for target, source, proof in aliases(fact, levels, scoped, settled):
                 candidates[target].linked.setdefault((source, scoped[source]), proof)
 
@@ -478,6 +506,13 @@ class SubjectTitles:
             if title:
                 used[target[0], title].append(target)
                 self._sources[target] = proof
+            if compare:
+                # 补查不能覆盖同一实键同一列上的冲突值。已核单值关系可以提供另一种业务称呼。
+                parts = [part for values in labels[target].values() if len(values) == 1 for part in values.values()]
+                if len(choices.linked) == 1:
+                    ((_, short), source), = choices.linked.items()
+                    parts.append(ComparisonLabel(short, source))
+                self._labels[target] = tuple(sorted(parts, key=lambda c: bool(c.label)))
         for (_, title), targets in used.items():
             for i, target in enumerate(targets, 1):
                 self._names[target] = title if len(targets) == 1 else f"{title}（同名第 {i} 笔）"
@@ -494,6 +529,13 @@ class SubjectTitles:
     def named(self, node, row):
         """区分已核名称与仅供同页定位的序号，无须解析已经写出的文案。"""
         return subject(node, row.key) in self._names
+
+    def comparison_labels(self, item):
+        """仅在已证实一一对应时取两端称呼。实键相同复用同一称呼，实键不同才需区分。"""
+        if item.gap:
+            return (), ()
+        left, right = (self._labels.get((o.owner.detail.ref, o.key), ()) for o in (item.left[0], item.right[0]))
+        return distinguish(left, right, same=item.value)
 
     def evidence(self, node, row):
         """只展开最终用到的补名原件，关联命中共享终点时按本笔来路裁剪。"""

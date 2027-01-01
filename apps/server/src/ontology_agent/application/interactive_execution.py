@@ -630,22 +630,22 @@ class Investigation:
         self.done = True
         return True
 
-    def _complete(self, args, mapping, *, partial: bool) -> bool:
+    def _complete(self, args, mapping) -> bool:
         """模型只决定采用哪些依据。数值、文本和来源从这些原件生成。"""
         requested = tuple(dict.fromkeys(mapping.get(t, t) for t in args["refs"]))
         if not requested or not all(t in self.facts for t in requested):
             return False
         self.requested = requested
-        self._partial = partial
         focus = dict.fromkeys(args.get("focus", ()))
         options = args.get("follow_ups", [])
-        self.follow_ups = self._projection.follow_ups(options, {h: self.facts[h] for h in requested}, mapping)
+        self.follow_ups, rejected = self._projection.follow_ups(options, {h: self.facts[h] for h in requested}, mapping)
+        # 发号时已阻断失败引用，未被选用的试算不能改变另一组原件的覆盖。额度不足仍按部分收尾。
+        self._partial = rejected or any(row.get("gap") == "budget" for row in self.feedback)
         if self.follow_ups:
             focus.setdefault("follow_up")
-        elif options:
+        elif rejected:
             # 旧提议或明确空计划沿用默认建议。点选全无效时，不能退回给所有人建议。
             focus.pop("follow_up", None)
-            self._partial = True
         # 全选可见属性没有区分主次，按普通业务列展示。保留用户关心的判断输出和建议。
         properties = {ref for ref in self._view.ids if ref.startswith("p")}
         if len(properties) > 1 and properties <= focus.keys():
@@ -683,7 +683,6 @@ class Investigation:
             self._issued = None
         progress = False
         attempted = False
-        failures = False
         # 预想的顺序只在本包有效。失败不占下轮编号，防止后项错误绑定到另一个结果。
         tentative, mapping = self._next, {}
         for call in calls:
@@ -702,14 +701,16 @@ class Investigation:
                     self.feedback.append(dict(tool=name, status="invalid", gap="mixed_clarify"))
                     continue
                 args = dict(call.arguments)
+                failed_input = False
                 for key in ("source", "left", "right"):
-                    if key in args:
-                        args[key] = mapping.get(args[key], args[key])
+                    if args.get(key) in mapping:
+                        args[key] = mapping[args[key]]
+                        failed_input |= not args[key]
                 if name in ("deliver", "clarify"):
                     if name == "clarify" and self._ask(args["refs"]):
                         return
                     # 同批失败的操作不占实际号。引用失败槽位仍须改选，其他结果可以带缺口交付。
-                    if name == "deliver" and self._complete(args, mapping, partial=failures):
+                    if name == "deliver" and self._complete(args, mapping):
                         return
                     self.feedback.append(dict(tool=name, status="invalid", gap="missing_source"))
                     continue
@@ -730,6 +731,9 @@ class Investigation:
                 tentative += 1
                 mapping[slot] = ""
                 try:
+                    if failed_input:
+                        # 右侧引用失效也不是省略右侧。不能命中单侧试算的缓存。
+                        raise QuantityGap("missing_source")
                     previous = self._cache.get(marker)
                     if previous:
                         reused()
@@ -765,7 +769,6 @@ class Investigation:
                     if reason in {"not_authorized", "denied", "stale", "scope_mismatch", "missing_scope", "invalidated"}:
                         self.done, self.stop = True, "not_authorized"
                         return
-                    failures = True
                     self.feedback.append(self._error(name, args, reason))
                 except PermissionError:
                     self.done, self.stop = True, "not_authorized"
