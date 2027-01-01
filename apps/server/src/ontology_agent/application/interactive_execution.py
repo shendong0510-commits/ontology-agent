@@ -123,6 +123,8 @@ class Investigation:
         self.requested: tuple[str, ...] = ()
         self.focus: tuple[str, ...] = ()
         self.follow_ups: tuple = ()
+        # 只在首批查询受理整体跟进。交付或澄清一经提出，即使引用失效也不能回到整组。
+        self._follow_up_intent: bool | None = None
         self._partial = False
         self._projection = Projection(book)
         self._seen = set()
@@ -179,7 +181,8 @@ class Investigation:
         self._issued = len(self.feedback), self._view
         return ReadPacket(self.question, self._view, tuple(self.feedback), final, self._starts(),
                           inspectable=more, deadline_inclusive=self.book.deadline_inclusive, last_read=last_read,
-                          history=tuple(self._history), anchors=self.followup.anchors if self.followup else ())
+                          history=tuple(self._history), anchors=self.followup.anchors if self.followup else (),
+                          can_request_follow_up=self._follow_up_intent is None)
 
     def _ref(self, token: str, kind: str | None = None):
         ref = self.book.refs.get(token)
@@ -683,6 +686,11 @@ class Investigation:
             self._issued = None
         progress = False
         attempted = False
+        names = {call.name for call in calls}
+        first_read = self._follow_up_intent is None and "read_set" in names
+        decision = bool(names & {"deliver", "clarify"})
+        if first_read or decision:
+            self._follow_up_intent = False
         # 预想的顺序只在本包有效。失败不占下轮编号，防止后项错误绑定到另一个结果。
         tentative, mapping = self._next, {}
         for call in calls:
@@ -693,6 +701,13 @@ class Investigation:
             if self._final and (len(calls) != 1 or name not in ("deliver", "clarify")):
                 break
             with self._activity(name):
+                if name == "request_follow_up":
+                    # 声明不产生事实、结果占位或进展，单独重复声明不能再开启一轮。
+                    if first_read and call.arguments == {}:
+                        self._follow_up_intent = not decision
+                        first_read = False
+                        self.feedback.append(dict(tool=name, status="ok"))
+                    continue
                 if name == "clarify" and len(calls) > 1:
                     # 首次混批给一次纠错机会。换候选不算新尝试，也不占用结果号或阻止同批交付。
                     marker = (name, "mixed_clarify")
@@ -773,10 +788,10 @@ class Investigation:
                 except PermissionError:
                     self.done, self.stop = True, "not_authorized"
                     return
-        self.done = self._final or not calls or not (attempted or progress) and self._last_empty
+        self.done = self._final or names <= {"request_follow_up"} or not (attempted or progress) and self._last_empty
         self._last_empty = not progress
 
-    def finish(self, goal_id: str, resumed: bool):
+    def finish(self, goal_id: str, resumed: bool, stop_reason: str | None = None):
         """不因后续操作失败丢掉已经成立的依据。没有完成交付选择时明确为部分回答。"""
         from .interactive_review import InteractiveReport
 
@@ -785,7 +800,15 @@ class Investigation:
         selected = self.requested or tuple(h for h, f in self.facts.items() if not f.origin)
         if not selected:
             return "missing_input" if self.options else "unresolved_type"
+        facts = relied_on(self.facts, selected)
+        focus = self.focus
+        if self._follow_up_intent and not self.requested and not self.done and stop_reason in ("budget", "output_limit"):
+            # 只在提前收尾时收起中间输入。依赖仍保留作依据，已算出的判断、分解和独立集合照常交付。
+            consumed = {ref for fact in facts for ref in fact.requires}
+            selected = tuple(h for h in selected if h not in consumed or self.facts[h].kind != "read_set")
+            focus = ("follow_up",)
         return InteractiveReport.issue(
-            self.sets, self.derive.catalog, relied_on(self.facts, selected), selected, self.focus,
+            self.sets, self.derive.catalog, facts, selected, focus,
             self.book, goal_id, resumed, partial=not self.requested or self._partial, follow_ups=self.follow_ups,
+            disclosed=self._history[-1][1] if self._history else None,
         )

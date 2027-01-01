@@ -5,25 +5,49 @@
 .run-result > .claim-line:first-child .inline-claim,
 .run-result > h2 + .claim-line .inline-claim { font-weight:600; }
 .run-result .result-summary .process { font-weight:400; }
-.run-result .fact-scroll { margin:12px 0; overflow-x:auto; }
-.run-result .fact-scroll:focus-visible { outline:2px solid var(--focus); outline-offset:2px; }
+/* 连续脚注各留出键盘轮廓的位置，焦点不盖住相邻编号。 */
+.run-result .result-summary > span:not(:only-of-type) .inline-claim { padding-inline:1px 4px; outline-offset:-1px; }
+.run-result .fact-scroll {
+  margin:12px -4px; padding-inline:4px; overflow-x:auto; isolation:isolate;
+  container-type:inline-size; container-type:inline-size scroll-state;
+}
+.run-result .fact-scroll .breakdown { border-collapse:separate; border-spacing:0; }
 .run-result .fact-scroll .breakdown tr > * {
   min-width:5.5rem; padding-block:8px; white-space:pre-wrap; overflow-wrap:anywhere; text-wrap:pretty;
 }
-.run-result .breakdown tr > :first-child { min-width:7.5rem; width:auto; }
+/* 横滚时让对象与编号留在正文左边线。独立边框随首列移动，左侧轮廓留白也不能透出底下的文字。 */
+.run-result .breakdown tr > :first-child {
+  --paper:var(--canvas);
+  min-width:7.5rem; max-width:35cqi; width:auto; position:sticky; left:0; z-index:2; background:var(--paper);
+}
+.run-result .breakdown tr > :first-child::before {
+  content:""; position:absolute; inset:0 100% 0 -4px; background:var(--canvas);
+}
+.run-result .breakdown tbody tr:hover > th { --paper:var(--rail); }
+/* 仅当左侧已有内容滚过时淡出相邻列的截断字，短表和起点保持原样。 */
+@container scroll-state(scrollable:left) {
+  .run-result .breakdown tr > :first-child::after {
+    content:""; position:absolute; inset:0 auto 0 100%; width:16px; pointer-events:none;
+    background:linear-gradient(to right,var(--paper) 50%,transparent); border-left:1px solid var(--line);
+  }
+}
+.run-result .breakdown tr:has(.row-claim:enabled) { cursor:pointer; }
 .run-result .breakdown .row-claim { white-space:pre-wrap; max-width:100%; overflow-wrap:anywhere; }
-/* 首列按钮的伪元素覆盖整行，序号仍能单独接收悬停。焦点框收在行内以免被滚动区裁掉。 */
-.run-result .row-claim sup { position:relative; z-index:1; }
+/* 焦点框沿整行绘制，左沿跟随首列。保留单元格文字的选区和全文、行动各自的点击范围。 */
+.run-result .breakdown button::after { content:none; }
 .run-result .row-claim:focus-visible { outline:0; }
-.run-result .row-claim:focus-visible::after { outline:2px solid var(--focus); outline-offset:-2px; }
+.run-result .breakdown tr:has(.row-claim:focus-visible)::after {
+  content:""; position:absolute; inset:0 -4px; z-index:3; pointer-events:none;
+  outline:2px solid var(--focus); outline-offset:-2px;
+}
+.run-result .breakdown th:has(.row-claim:focus-visible)::before { border-left:2px solid var(--focus); }
 /* 单元格跳转独立于整行的原件入口，正文仍能直接读到每笔全文。 */
 .run-result .note-link {
-  position:relative; z-index:1; color:var(--source); font-weight:500;
-  text-decoration:underline; text-underline-offset:4px; text-decoration-color:currentColor;
+  color:var(--dim); font-weight:500;
+  text-decoration:underline; text-underline-offset:4px;
 }
-.run-result .breakdown .note-link::after { content:none; }
 .run-result .result-summary .note-link { margin-left:10px; font-size:.87rem; white-space:nowrap; }
-.run-result .note-link:hover { color:var(--ink); text-decoration-color:currentColor; }
+.run-result .note-link:hover { color:var(--ink); text-decoration-thickness:2px; }
 .run-result .fact-note { margin-top:18px; font-size:.915rem; }
 .run-result .fact-note h3 { font-size:.94rem; margin-bottom:4px; }
 .run-result .fact-note h3 button { font-weight:600; }
@@ -44,7 +68,7 @@
 .run-result .source-index .inline-claim span {
   white-space:nowrap; text-overflow:ellipsis; overflow:hidden;
 }
-.run-result .source-index .inline-claim:hover { color:var(--ink); }
+.run-result .source-index .inline-claim:is(:hover,[aria-pressed=true]) { color:var(--ink); }
 
 /* 浮层由门户挂到阅读列外。限制长字段占用的行数，完整原文仍可从同一脚注打开。 */
 .claim-preview {

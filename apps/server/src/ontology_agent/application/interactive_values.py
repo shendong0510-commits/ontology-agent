@@ -2,8 +2,10 @@
 
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field, replace
+from typing import NamedTuple
 from zoneinfo import ZoneInfo
 
+from ontology_agent.adapters.platform import CatalogRef
 from ontology_agent.agent.evidence.anchored_quantity import QuantityGap
 from ontology_agent.domain.event_window import event_instant
 from ontology_agent.domain.selection import DefinitionRef
@@ -54,6 +56,17 @@ class Record:
     hop: RecordHop | None = field(default=None, compare=False, repr=False)
 
 
+class AdviceSource(NamedTuple):
+    """说明所指的判断、主体、选中分笔和实读定义。仅真实的超期预警优先展示原话。"""
+
+    decision: str
+    subject: tuple
+    member: tuple
+    origin: tuple
+    definition: CatalogRef
+    late: bool
+
+
 @dataclass(frozen=True)
 class Statement:
     """一段可单独复核的事实。编号由任务和顺序产生，不使用平台键。"""
@@ -80,10 +93,19 @@ class Statement:
     inclusion_note: str = ""
     # 身份对照已展示的对象和列。只用于收起同一笔的重复字段，不进入工作台。
     identity_columns: tuple = ()
+    # 仅在展开原件时补充关系端名，不改变原件、断言或引用的去重。
+    identity_roles: tuple[tuple[Record, str], ...] = field(default=(), compare=False)
     # 缺少行动依据会影响回答完整性，但不使已核实的事实主体失去追问资格。
     advice_gap: str = ""
     # 同一发布规则对多笔记录的行动限制只汇总一次，不能凭名称合并不同依据。
     advice_source: DefinitionRef | None = None
+    # 跟进说明只属于生成这项待办的判断、主体、分笔和实际来源。时序列另核展示权。
+    note_source: AdviceSource | None = field(default=None, compare=False)
+    time_fields: tuple = field(default=(), compare=False)
+    # 只影响本条依据的解释，不影响整问的回答完整性。
+    detail_limit: str = ""
+    # 正文已直接写入的表格字段。仅用于直答去重，不改变断言和原件的相等性。
+    embedded_fields: tuple[tuple[str, str], ...] = field(default=(), compare=False)
 
     @property
     def limitation(self) -> str:
@@ -156,21 +178,43 @@ def _caption(report, node, row, detail):
             yield text
 
 
+def _query_keys(node):
+    """只用本层首次读取的实键去重定位。补列可能换序，不能用后一次回执给原件编号。"""
+    start = len(node.parent.groups) if node.parent else 0
+    if start >= len(node.groups):
+        return node.keys
+    return tuple(dict.fromkeys(business_key(node.owner, item["key"])
+                               for page in node.groups[start].result.pages or () for item in page.items))
+
+
+def _numbered(title, index, complete):
+    """只有核全同名组才能用组内序号，否则明确标出原查询位置。"""
+    return f"{title}（同名第 {index} 笔）" if complete else f"{title}（原查询第 {index} 条）"
+
+
 def identity(report, value, row, *, detail=False):
-    """只按可见的短名判断重名。没有可用名称时给出原始页内的序号。"""
-    title = " · ".join(dict.fromkeys(_caption(report, value, row, detail)))
-    if title and not any(r.key != row.key and title == " · ".join(
-        dict.fromkeys(_caption(report, value, r, detail))
-    ) for r in value.rows):
-        return title
-    # 子集可能只剩同名对象中的一笔。使用本次原始页的顺序，不能给它重新编成第一笔。
-    pages = value.groups[-1].result.pages if value.groups else ()
-    keys = dict.fromkeys(business_key(value.owner, item["key"]) for p in pages or () for item in p.items)
-    if row.key not in keys:
-        keys = value.keys
-    position = tuple(keys).index(row.key) + 1
-    label = value.owner.detail.definition.get("name") or "记录"
-    return f"{title}（同名第 {position} 笔）" if title else f"{label}第 {position} 条"
+    """按原集合中获准展示的同名对象编号。筛选或点选后只沿同一查询找早先核过的名称。"""
+    def caption(item):
+        return " · ".join(dict.fromkeys(_caption(report, value, item, detail)))
+
+    title = caption(row)
+    keys = _query_keys(value)
+    if title:
+        # 不得从原页读被过滤行的属性。补列或点选只回到同一查询的完整获准集合。
+        rows = value.rows
+        if len(rows) != len(keys) or len(value.groups) > 1 + (len(value.parent.groups) if value.parent else 0):
+            rows = next((node.rows for f in report.facts if isinstance(f.result, ObjectSet)
+                         for node in chain(f.result) if node.owner == value.owner and node.display == value.display
+                         and len(node.rows) == len(keys) and _receipt(node) == _receipt(value)), rows)
+        matches = tuple(r.key for r in rows if caption(r) == title)
+        if len(matches) <= 1:
+            return title
+        if len(rows) == len(keys) and row.key in matches:
+            return _numbered(title, matches.index(row.key) + 1, True)
+    position = (keys if row.key in keys else value.keys).index(row.key) + 1
+    if title:
+        return _numbered(title, position, False)
+    return f"{value.owner.detail.definition.get('name') or '记录'}第 {position} 条"
 
 
 def relation(node):
@@ -462,10 +506,9 @@ class SubjectTitles:
                 group = node.groups[-1]
                 if id(group) not in numbered:
                     numbered.add(id(group))
-                    keys = dict.fromkeys(business_key(node.owner, item["key"])
-                                         for p in group.result.pages for item in p.items)
+                    keys = _query_keys(node)
                     for i, key in enumerate(keys, 1):
-                        self._positions.setdefault(subject(node, key), i)
+                        self._positions.setdefault(subject(node, key), (i, len(keys) == len(node.rows)))
                 columns = tuple(_title_columns(report, fact, node, bridges))
                 for row in rows.values():
                     target = subject(node, row.key)
@@ -515,7 +558,8 @@ class SubjectTitles:
                 self._labels[target] = tuple(sorted(parts, key=lambda c: bool(c.label)))
         for (_, title), targets in used.items():
             for i, target in enumerate(targets, 1):
-                self._names[target] = title if len(targets) == 1 else f"{title}（同名第 {i} 笔）"
+                position, complete = self._positions.get(target, (i, True))
+                self._names[target] = title if len(targets) == 1 else _numbered(title, i if complete else position, complete)
 
     def name(self, node, row):
         """重名用报告内固定顺序区分。缺少可靠名称时仍按原始页顺序编号。"""
@@ -523,7 +567,7 @@ class SubjectTitles:
         if target in self._names:
             return self._names[target]
         if target in self._positions and not any(_caption(self.report, node, row, False)):
-            return f"{node.owner.detail.definition.get('name') or '记录'}第 {self._positions[target]} 条"
+            return f"{node.owner.detail.definition.get('name') or '记录'}第 {self._positions[target][0]} 条"
         return identity(self.report, node, row)
 
     def named(self, node, row):
@@ -737,16 +781,22 @@ def show_rule(report, fact, *, titles=None):
         # 时间差与布尔判断由同一已核规则产生。只给出一项会丢失差距或不足整单位的命中。
         chosen = set(item["outputs"]) if value.related else focus & item["outputs"].keys() or set(item["outputs"])
         absent = {key for output in chosen for key in item["outputs"][output].get("missing", ())}
-        missing_inputs = []
+        missing_inputs = defaultdict(list)
         for key, cell in item["inputs"].items():
             spec = rule["inputs"][key]
             label = spec.get("label") or "判断时点"
             raw = cell.get("value")
-            if key in absent:
-                missing_inputs.append(label)
             aggregate = spec.get("source", {}).get("aggregate")
+            unknown = "未核实"
+            if key in absent:
+                # 原记录可以有值。只对本项明确带筛选的关联输入说明按条件未取得。
+                if aggregate and aggregate.get("where"):
+                    unknown = "筛选后未取得"
+                    missing_inputs["未查到符合条件的"].append(f"「{label}」")
+                else:
+                    missing_inputs["缺少"].append(label)
             inputs.append((label + ("（关联最大值）" if aggregate else ""),
-                           stamp(report, raw, detail=True) if raw else "未核实"))
+                           stamp(report, raw, detail=True) if raw else unknown))
             if raw and not spec.get("source", {}).get("parameter"):
                 times.append((label, stamp(report, raw)))
         for key, cell in item["outputs"].items():
@@ -776,8 +826,9 @@ def show_rule(report, fact, *, titles=None):
         target = subject(node, row.key)
         proof = Record(name, (("判断对象", head), *inputs, *outputs), "已核对规则版本、实际输入和判断结果。",
                        (value.rule.function.ref, target))
-        cause = "、".join(missing_inputs) or "判断依据"
-        gap = f"{head} 缺少{cause}，未能核实{'、'.join(missing)}。" if missing else ""
+        causes = tuple(reason + "、".join(labels) for reason, labels in missing_inputs.items()) or ("缺少判断依据",)
+        cause = "，".join(causes)
+        gap = f"{head} {cause}，未能核实{'、'.join(missing)}。" if missing else ""
         # 关联比较核验过两个输出用同一对时点。整单位数为零也可能已超时，不能扔掉布尔判断。
         highlight = None
         if related := value.related:
@@ -786,13 +837,13 @@ def show_rule(report, fact, *, titles=None):
             duration = by_key[related.duration]
             fields = [(label, "未核实" if missing else f"{verdict}（{duration[1]}）")]
             if missing:
-                text = f"{head}，缺少{cause}，无法判断{label}。"
+                text = f"{head}，{cause}，无法判断{label}。"
             elif item["outputs"][related.output]["value"]:
                 highlight = duration
         basis = (*_basis(report, source, node, row), *titles.evidence(node, row), proof)
         yield Statement(text, tuple(dict.fromkeys(basis)), f"按发布规则“{name}”逐笔核对。", gap,
                         (target,), title=head, fields=tuple(fields + times), lead=text,
-                        limits=(f"缺少{cause}",) if missing else (), highlight=highlight)
+                        limits=causes if missing else (), highlight=highlight)
     if not value.items:
         yield from show_set(report, source, titles=titles)
 

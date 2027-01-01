@@ -1,18 +1,16 @@
 /* 工作台共用的颜色、交互态和布局。主列、导航和证据栏分别滚动。 */
-/* 导航与平台沿用相同灰阶。证据选色与键盘焦点同色系，正文仍用深灰。 */
 :root {
   --ink: #1d1d1f;
   --dim: #57575c;
   --muted: #67676d;
-  --canvas: #fcfcfd;
+  --canvas: #fcfcfa;
   --rail: #f6f6f5;
   --hover: #efefee;
   --soft: #e8e8e6;
   --line: #ebebea;
   --edge: #d5d5d2;
-  --focus: #005fcc;
-  --source: #165eae;
-  --source-tint: #e7f1ff;
+  --focus: var(--dim);
+  --citation: #eeede9;
   --measure: 760px;
   --gutter: 36px;
   --float: 0 6px 20px #1d1d1f19, 0 1px 3px #1d1d1f0f;
@@ -36,12 +34,12 @@ button {
 }
 input::placeholder, textarea::placeholder { color: var(--muted); opacity: 1; }
 button:disabled { opacity: .55; cursor: default; }
-button:focus-visible,summary:focus-visible,input:focus-visible,select:focus-visible {
+button:focus-visible,summary:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible,[tabindex="0"]:focus-visible {
   outline: 2px solid var(--focus); outline-offset: 2px;
 }
 input:focus-visible,select:focus-visible { outline-offset: -1px; }
-/* 键盘按下时可能没有悬停态，深底白字的按钮保留自己的底色。 */
-button:active:not(:disabled, .primary, .submit) { background-color: var(--soft); }
+/* 引用只在序号上反馈，按下时也不把整段文字铺上底色。 */
+button:active:not(:disabled, .primary, .submit, :has(> sup)) { background-color: var(--soft); }
 svg,img { flex-shrink: 0; display: block; }
 .lucide { stroke-width: 1.7; }
 .ell { text-overflow: ellipsis; white-space: nowrap; overflow: hidden; }

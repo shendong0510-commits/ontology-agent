@@ -4,7 +4,7 @@
 @keyframes reveal { from { opacity:.75; transform:translateX(10px); } }
 .evidence .dialog-title { min-height:56px; border-bottom:0; padding:0 17px 0 22px; }
 .evidence .dialog-title h2 { font-size:.95rem; }
-.source-number { margin-left:0; font-size:.79rem; width:20px; height:20px; }
+.source-number { margin-left:0; font-size:.79rem; min-width:20px; height:20px; }
 .evidence-scroll { overflow:auto; padding:22px; overscroll-behavior:contain; }
 .evidence-top h3 { display:flex; align-items:center; justify-content:space-between; gap:8px; font-weight:600; font-size:1.06rem; }
 .evidence-top strong { color:var(--ink); font-size:1.28rem; font-weight:650; }

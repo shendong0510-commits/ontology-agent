@@ -6,10 +6,11 @@ from ontology_agent.agent.evidence.quantities import exact_sum
 from .derive_compare import _parts
 from .derive_facts import Evaluated, Measured
 from .interactive_values import (
-    Record, Statement, SubjectTitles, _basis, cells, comparison_value, duration_unit, relation, show_measure, show_rule,
-    shown, sources, stamp, subject, visible,
+    Record, Statement, SubjectTitles, _basis, _receipt, cells, comparison_value, duration_unit, relation, show_measure,
+    show_rule, shown, sources, stamp, subject, visible,
 )
 from .object_sets import ObjectSet
+from .path_names import directions
 from .quantity_presentation import number, subtotal
 from .read_result import chain, column_key
 
@@ -118,6 +119,24 @@ def _operand(report, fact, field, *, op, instant, titles):
 def _amount(values):
     total = exact_sum([_parts(o.value) for o in values]) if values else 0
     return number(total)
+
+
+def _identity_roles(item, sides, proof):
+    """只给已确认不同的两端原件补用途。按实键和本层回执定位，不能借同键的另一条来路。"""
+    if item.value is not False or sides[0][1] == sides[1][1]:
+        return ()
+    roles = []
+    for (node, label, *_), values in zip(sides, (item.left, item.right)):
+        edge = node.via
+        if not edge or len(values) != 1 or dict(directions(edge.link.definition)).get(edge.direction) != label:
+            return ()
+        target = subject(node, values[0].key)
+        receipt = _receipt(node)
+        matches = [r for r in proof if r.source == target and r.hop and r.hop.parents and r.hop.receipt == receipt]
+        if len(matches) != 1:
+            return ()
+        roles.append((matches[0], label))
+    return tuple(roles)
 
 
 def _group_rows(report, fact, source):
@@ -260,6 +279,7 @@ def show_comparison(report, fact, *, titles=None):
             (subject(c.proof.node, c.proof.key), c.field) for group in names for c in group if c.field
         )
         line = Statement(text, tuple(dict.fromkeys(proof)), formula, subjects=targets, identity_columns=identity_columns,
+                         identity_roles=_identity_roles(item, sides, proof) if identity else (),
                          title=title, fields=fields, lead=lead or text, named_sources=named_sources, highlight=highlight)
         if data.op == "equal" and value is True and len(data.items) > 1:
             same.append(line)

@@ -2,7 +2,7 @@
 
 from collections.abc import Callable
 from copy import deepcopy
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from secrets import token_urlsafe
 
 from ontology_agent.adapters.platform import (
@@ -11,6 +11,7 @@ from ontology_agent.adapters.platform import (
 from ontology_agent.agent.delivery import same_record
 from ontology_agent.domain.selection import DefinitionRef
 
+from .advice_notes import AdviceNote, bind_advice, disclosed_notes, permits_time
 from .derive_compare import compare
 from .derive_facts import Compared, Evaluated, Measured
 from .filtered_property import _digest
@@ -22,9 +23,11 @@ from .published_event import EventIntent
 from .read_result import Finding, ResultSelection, chain, comparison_operands
 
 
-def _selections(facts, follow_ups=()) -> str:
-    """登记筛选、关联归属、展示列及逐项跟进选择。未指定跟进对象时沿用原摘要。"""
+def _selections(facts, follow_ups=(), notes=(), time_fields=()) -> str:
+    """登记筛选、关联归属、展示列及逐项跟进选择。没有补充说明或时序列时沿用原摘要。"""
     selections = [follow_ups] if follow_ups else []
+    if notes or time_fields:
+        selections.append([notes, time_fields])
     for fact in facts:
         item = fact.result
         # 终点相同不表示起点相同。比较或计算回到原主体时，以其来源回执、全部实键和本次所选键共同复核。
@@ -88,10 +91,12 @@ class InteractiveReport(GroupReport):
     prefix: str
     # 依照交付顺序绑定结果及其中的（类型、实键）。空成员指该结果全组。
     follow_ups: tuple = ()
+    notes: tuple[AdviceNote, ...] = ()
+    time_fields: tuple = ()
     reason: str = field(default="delivered", init=False)
 
     @classmethod
-    def issue(cls, sets, catalog, facts, requested, focus, book, goal_id, resumed, *, partial, follow_ups=()):
+    def issue(cls, sets, catalog, facts, requested, focus, book, goal_id, resumed, *, partial, follow_ups=(), disclosed=None):
         """先核全部依赖，再复制同一份对象图，保留共用祖先。模型的临时字段引用在此解析后即失效。"""
         session = sets.session
         rows = dict(zip(session.directory.refs, session.directory.items, strict=True))
@@ -121,16 +126,25 @@ class InteractiveReport(GroupReport):
                             "baseline", "quantity", "total", "difference", "balance", "count", "remaining",
                             "deducted", "matched", "unknown", "late", "available", "value", "follow_up",
                         ))
-        return deepcopy(cls(
+        report = cls(
             sets.access, goal_id, resumed, session.max_bytes, session.access.time_zone, tuple(session.details.values()),
             catalog, directory_signature(rows), sets.intent, tuple(sets.scope.context.items()), tuple(rights.items()),
-            facts, requested, targets, partial, _selections(facts, follow_ups), token_urlsafe(16), follow_ups,
-        ))
+            facts, requested, targets, partial, "", token_urlsafe(16), follow_ups,
+        )
+        notes, times = bind_advice(report, disclosed_notes(book, disclosed), session.details, allow_column=sets.allow_column)
+        return deepcopy(replace(report, notes=notes, time_fields=times,
+                                selection=_selections(facts, follow_ups, notes, times)))
 
     async def review_issued(self, session, issued, verify, current):
         """同一次复核按引用重取使用过的规则。不能以重跑函数替代历史回执。"""
-        if session.access.time_zone != self.zone or self.selection != _selections(self.facts, self.follow_ups):
+        if session.access.time_zone != self.zone or self.selection != _selections(
+            self.facts, self.follow_ups, self.notes, self.time_fields
+        ):
             return 0
+        if self.notes or self.time_fields:
+            excerpts = {n.source.definition: n.text for n in self.notes}
+            if bind_advice(self, excerpts, session.details) != (self.notes, self.time_fields):
+                return 0
         rules = {}
         for fact in self.facts:
             item = fact.result
@@ -242,6 +256,7 @@ class InteractiveReport(GroupReport):
             and (not any(isinstance(f.result, Measured) for f in self.facts)
                  or service.allow_measure and service.allow_measure(access) is True)
             and all(service.path_policy and service.path_policy(access, key) == right for key, right in self.rights)
+            and all(permits_time(self, pair, service.allow_column) for pair in self.time_fields)
             and all(f.result.permits(access, scope, service.path_policy, service.value_policy, service.allow_column)
                     for f in self.facts if isinstance(f.result, ObjectSet))
         )

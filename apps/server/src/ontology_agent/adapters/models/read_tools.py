@@ -14,7 +14,7 @@ from .read_anchors import FOLLOWUP_INSTRUCTION, ReadAnchor, anchor_manifest, anc
 from .read_prefix import build_input, compact_json as _json
 
 
-READ_VERSION = "interactive-reads.v15"
+READ_VERSION = "interactive-reads.v21"
 _OPERATIONS = ("equal", "difference", "total", "coverage", "breakdown", "group_total")
 _WHERE_OPS = ("eq", "contains", "suffix", "gt", "gte", "lt", "lte", "present", "absent")
 _STATUS = {"ok", "partial", "empty", "invalid", "ambiguous", "blocked"}
@@ -41,10 +41,12 @@ _INSTRUCTION = (
     "t 类型，p 属性，l 关系，m 度量，f 函数，o 输出。owner 表示归属。forward 从 from 到 to，reverse 反向。"
     "业务日期、观察时间、授权范围和快照由服务端绑定。核对归属、单位和时限，跨类型的限定可放在同一路径，不得删条件扩大范围。"
     "钟点用对应时间列和 HH:mm，不能截数字当编号。简称用所指类型的 suffixField，不当分区。"
-    "优先采用适用的发布度量和函数。时间窗核对起止、实际时刻和状态。对象变更后的资格或状态须据实查证，不能从编号推断。"
-    "用 compare 核差异和合计，difference 可算实际或预计时刻与计划之差，coverage 核对共享量是否够用。"
+    "优先采用适用的发布度量和函数。时间窗核对起止、实际时刻和状态。"
+    "核对对象变更时，沿关联查明实际一侧的资格或状态，尽量与两侧比较同批提出。不能凭编号或差异推断是否获准。"
+    "用 compare 核差异和合计，difference 可算实际或预计时刻与计划之差。"
+    "要整体跟进多笔正缺口或判断能否补足时，若有共用来源，尽早按实际关联和时点查可用量，用 coverage 合并核算同一范围的正缺口。假设调配后的余量不能代替原始缺口。"
     "区分逐笔关联量和上级总量。需要保留无明细主体时用完整主体核算。分笔归属按发布定义用 breakdown 对账。"
-    "建议须有实际关联、进展和时限等依据。"
+    "建议须有事实依据。跟进分笔时，按需核实各笔进度、位置和时限，沿关联查联系信息，用 refs 和 focus 选相关结果和重点列。不能仅凭关联认定职责。"
     "每轮可调用多个工具，按书写顺序执行。read_set、measure、evaluate、compare 成功后依次得到 h1、h2 等。"
     "独立查询、分支和已确定的计算尽量同批提出，后项可引用本批前项的 h。需要看结果再选择时才等下一轮，按实际 handle 继续。"
     "上游可用 origins 中对应 owner 的 handle。r 是本次匿名对象，跨结果相同。items 只能选来源自己已披露的 members。links 表示逐层对应。"
@@ -149,6 +151,8 @@ class ReadPacket:
     # 只保留成功提议时可见的投影和累计摘要条数。原始请求、模型答复与失败重试均不入列。
     history: tuple[tuple[int, ReadView], ...] = ()
     anchors: tuple[ReadAnchor, ...] = ()
+    # 由执行端判定是否仍可声明整体跟进。查空或提议无效时也可能已经过了首批查询。
+    can_request_follow_up: bool = True
 
     def initial_input(self, catalog: dict) -> dict:
         """续问清单与原问共同绑定首屏目录。后续补看的定义不能提前出现在清单里。"""
@@ -238,6 +242,8 @@ def _tools(view: ReadView | None = None, starts: tuple[str, ...] = (), sources: 
              "unallocated 是未分配量，只有 no_parts 为真才表示已查明没有分笔。",
              left=handle, field=operand, right=reference("h", "右侧结果，单侧合计时留空", extra=("",)), other=operand,
              op=dict(type="string", enum=list(_OPERATIONS))),
+        tool("request_follow_up", "用户明确要求对整体结果给出下一步时，与首批查询一起调用一次。只问事实、局部跟进或意图不明时不用。"
+             "仅记录需求，不执行操作，不占结果号。最终按 deliver 选择。"),
         tool("clarify", "仅对仍需用户选择的竞争定义提问。", refs=many(reference("tplmf", "候选的定义编号"))),
         tool("deliver", "refs 按回答顺序选直接结论和必要补充，依赖自动保留。focus 选重点列、输出或结果角色，不能代替计算。"
              "用户问下一步、先后或联系谁时，在 focus 加 follow_up，默认 follow_ups 留空，按全部已核结果给建议。"
@@ -309,6 +315,7 @@ def _feedback(row: dict, view: ReadView, question: str = "", *, issued=()) -> di
             "truncated", "needs_label",
         }
         or row.get("tool") not in _VALIDATORS or row.get("status") not in _STATUS
+        or row["tool"] == "request_follow_up" and row != {"tool": "request_follow_up", "status": "ok"}
         or row.get("gap") == "mixed_clarify" and (
             row["tool"] != "clarify" or row["status"] != "invalid" or row.keys() != {"tool", "status", "gap"}
         )
@@ -428,6 +435,7 @@ def read_request(
         type(packet) is not ReadPacket or type(packet.question) is not str or not packet.question.strip()
         or type(packet.catalog) is not ReadView or type(packet.feedback) is not tuple or type(packet.final) is not bool
         or type(packet.last_read) is not bool or type(packet.inspectable) is not bool
+        or type(packet.can_request_follow_up) is not bool
         or type(max_output_tokens) is not int or not MIN_OUTPUT_TOKENS <= max_output_tokens <= MAX_OUTPUT_TOKENS
     ):
         raise ValueError("invalid_request")
@@ -452,9 +460,11 @@ def read_request(
     messages = build_input(packet, list(packet.feedback), instructions, _REPAIR, verify=verify, on_repair=on_repair)
     initial = packet.history[0][1] if packet.history else packet.catalog
     tools = _tools(initial, packet.starts, sources)
-    # 供应商按本次许可限制可调工具。末轮解析与执行仍各自拒绝任何新的取证操作。
+    # 保留首包工具声明，仅按本轮许可收窄可调用列表。末轮解析与执行仍各自拒绝新的取证操作。
     allowed = [dict(type="function", name=t["name"]) for t in tools
-               if (not packet.final or t["name"] in _FINAL) and (packet.inspectable or t["name"] != "inspect")]
+               if (not packet.final or t["name"] in _FINAL)
+               and (packet.inspectable or t["name"] != "inspect")
+               and (packet.can_request_follow_up or t["name"] != "request_follow_up")]
     choice = "required" if len(allowed) == len(tools) else dict(type="allowed_tools", mode="required", tools=allowed)
     return dict(
         model=requested_model, reasoning=dict(effort=effort), store=False, truncation="disabled",
@@ -509,7 +519,7 @@ def _calls(output: object, final: bool, sources: tuple[str, ...]) -> list[ReadCa
 
 def parse_read_response(
     data: bytes, *, max_output_tokens: int, final: bool = False, requested_model: str = MODEL, effort: str = EFFORT,
-    anchors: tuple[ReadAnchor, ...] = (),
+    anchors: tuple[ReadAnchor, ...] = (), on_output_limit: Callable[[], None] | None = None,
 ) -> Reply:
     """单独结算可信用量。无效回执不泄露错误正文，也不把部分输出当成成功。"""
     obj = _object(data)
@@ -519,13 +529,19 @@ def parse_read_response(
     usage = _usage(obj.get("usage"), max_output_tokens)
     if obj.get("error") is not None or obj.get("status") == "failed":
         return Reply("failed", model, usage)
+    effort_ok = isinstance(obj.get("reasoning"), dict) and obj["reasoning"].get("effort") == effort
     if obj.get("status") == "incomplete" or obj.get("incomplete_details") is not None:
+        # 只辨认单次输出上限，绝不解析残片。传输层还要核对 HTTP、授权和审计结果。
+        if (on_output_limit is not None and obj.get("status") == "incomplete"
+                and obj.get("incomplete_details") == {"reason": "max_output_tokens"}
+                and obj.get("store") is False and model is not None and effort_ok and usage is not None):
+            on_output_limit()
         return Reply("incomplete", model, usage)
     if obj.get("status") != "completed" or obj.get("store", False) is not False:
         return Reply("invalid_response", model, usage)
     if model is None:
         return Reply("model_mismatch", model, usage)
-    if not isinstance(obj.get("reasoning"), dict) or obj["reasoning"].get("effort") != effort:
+    if not effort_ok:
         return Reply("effort_mismatch", model, usage)
     if usage is None:
         return Reply("invalid_usage", model)

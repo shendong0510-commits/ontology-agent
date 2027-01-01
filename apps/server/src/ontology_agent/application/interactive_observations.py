@@ -294,6 +294,8 @@ def _operations(attempt: dict, turns: dict[int, dict]) -> None:
             _require(outcome in _ENDS | {"gap"} and (outcome != "completed" or (
                 i == len(tools) and turn == len(turns) and _TERMINAL[name] == attempt["result"]
             )))
+        if name == "request_follow_up":
+            _require(outcome in _ENDS)
     for i, row in enumerate(attempt["calls"], 1):
         _fields(row, "number operation elapsed_ns responded has_request_id outcome start_ns end_ns tool_number")
         _interval(row, elapsed)
@@ -304,7 +306,8 @@ def _operations(attempt: dict, turns: dict[int, dict]) -> None:
         if number is not None:
             _require(_int(number, len(tools), 1) and call.operation != "list_tools")
             owner = tools[number - 1]
-            _require(not owner["reused"] and owner["start_ns"] <= row["start_ns"] <= row["end_ns"] <= owner["end_ns"])
+            _require(owner["name"] != "request_follow_up" and not owner["reused"]
+                     and owner["start_ns"] <= row["start_ns"] <= row["end_ns"] <= owner["end_ns"])
 
 
 def metrics(attempt: dict) -> dict:

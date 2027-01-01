@@ -29,14 +29,15 @@
 .inline-claim { display:inline; white-space:nowrap; font-weight:650; border-radius:4px; }
 .inline-claim sup,.breakdown sup,.source-number {
   display:inline-grid; place-items:center; min-width:17px; height:17px; padding:0 4px; margin-left:3px;
-  vertical-align:3px; background:var(--source-tint); border-radius:5px; font:600 .7rem/1 "Segoe UI",sans-serif; color:var(--source);
+  vertical-align:3px; background:var(--citation); border-radius:1em; font:600 .7rem/1 "Segoe UI",sans-serif; color:var(--dim);
 }
-/* 悬停只勾边，实心序号始终指向右侧已打开的证据。 */
-.inline-claim:hover sup,.breakdown tr:hover sup { box-shadow:inset 0 0 0 1px var(--source); }
+/* 勾边跟随鼠标，墨色序号只跟随已打开的依据。焦点轮廓留给整个按钮或整行。 */
+.inline-claim:hover sup,.breakdown tr:hover sup { outline:1px solid var(--dim); outline-offset:-1px; }
 .inline-claim[aria-pressed=true] sup,.breakdown tr[data-selected=true] sup,.source-number {
-  background:var(--source); color:white;
+  background:var(--ink); color:white; font-weight:700;
+  /* 系统强制替换背景色时，保留比悬停更粗的选中轮廓。 */
+  outline:2px solid transparent; outline-offset:-2px;
 }
-.inline-claim[aria-pressed=true] { background:var(--source-tint); }
 .breakdown { border-collapse:collapse; width:100%; font-size:.915rem; line-height:1.55; }
 .breakdown caption { text-align:left; text-wrap:pretty; font-size:1rem; line-height:1.8; padding:10px 0 12px; }
 .breakdown th,.breakdown td { border-bottom:1px solid #e3e3e1; padding:10px 8px; font-weight:400; text-align:left; }
@@ -44,8 +45,9 @@
 .breakdown tr>*:first-child { padding-left:0; width:17%; }
 .breakdown tr>*:last-child { padding-right:0; text-align:right; white-space:nowrap; }
 .breakdown tbody tr { position:relative; }
-.breakdown tbody tr:hover { background:var(--hover); }
-.breakdown tbody tr[data-selected=true] { background:var(--source-tint); }
+.breakdown tbody tr:hover { background:var(--rail); }
+/* 横向滚动看不到首列序号时，仍可沿下缘定位当前行。 */
+.breakdown tr[data-selected=true] > * { border-bottom-color:var(--muted); }
 .breakdown button { display:inline; white-space:nowrap; font-weight:550; }
 .breakdown button::after { content:""; position:absolute; inset:0; }
 .answer-note { margin-top:18px; }

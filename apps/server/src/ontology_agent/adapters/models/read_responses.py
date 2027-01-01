@@ -92,6 +92,10 @@ class TemporaryReadFailure(RuntimeError):
         self.retry_after = retry_after
 
 
+class ReadOutputLimit(RuntimeError):
+    """单次输出额度已耗尽且已结算。沿用已核事实收尾，不重试。"""
+
+
 def _retry_after(headers: httpx.Headers) -> float | None:
     """只把有效的最短等待秒数交给运行端。无效头不参与决定。"""
     value = headers.get("retry-after")
@@ -166,7 +170,7 @@ class ResponsesReads(ResponsesMentions):
         dispatch = read_dispatch.get()
         if dispatch is not None:
             self._attempt = replace(self._attempt, requested_model=dispatch.requested_model, effort=dispatch.effort)
-        retry = False
+        retry = limited = False
         observe = read_observer.get()
         start = end = None
         try:
@@ -180,9 +184,14 @@ class ResponsesReads(ResponsesMentions):
                 self._attempt = replace(self._attempt, reason="model_budget")
                 raise ModelBudgetExceeded
             client, request = self._prepare(packet)
+
+            def output_limit() -> None:
+                nonlocal limited
+                limited = True
+
             parse = partial(
                 parse_read_response, max_output_tokens=self._limit, final=packet.final, anchors=packet.anchors,
-                requested_model=self._attempt.requested_model, effort=self._attempt.effort,
+                requested_model=self._attempt.requested_model, effort=self._attempt.effort, on_output_limit=output_limit,
             )
 
             def current() -> bool:
@@ -227,20 +236,24 @@ class ResponsesReads(ResponsesMentions):
                     self._record(deepcopy(calls))
             return calls
         except RuntimeError:
-            if not self._temporary():
+            retry = self._temporary()
+            limited = (limited and self.attempt.status_code == 200 and self.attempt.reason == "incomplete"
+                       and self._audit is not None)
+            if not retry and not limited:
                 raise
-            retry = True
         finally:
             if observe is not None:
                 # 观测故障不能改变审计或重试决定。只包围传输，不计本地留存和回调后处理。
                 with suppress(Exception, CancelledError):
                     observe(_signal(self._attempt, start, end, self._repair))
-            # 失败尝试若无法记账，不再重试。已有可用结果仍可供本轮核验。
+            # 未结算时不能重试，也不能把回包当作已确认的额度耗尽。
             if self._audit is not None:
                 try:
                     self._audit(self.attempt)
                 except Exception:
-                    retry = False
+                    retry = limited = False
+        if limited and current():
+            raise ReadOutputLimit(self.attempt.reason)
         if retry:
             raise TemporaryReadFailure(self.attempt.reason, self._retry_after)
         raise RuntimeError(self.attempt.reason)

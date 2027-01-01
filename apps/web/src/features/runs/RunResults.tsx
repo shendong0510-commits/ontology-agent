@@ -1,5 +1,5 @@
 // 在当前任务里先看各目标的直答和明细，再按脚注打开同一条结论的依据。
-import { useRef } from 'react'
+import { useRef, type FocusEvent, type MouseEvent } from 'react'
 import { FloatingDelayGroup } from '@floating-ui/react'
 import { ChevronRight } from 'lucide-react'
 import { displayTime, observationLabel } from './displayTime'
@@ -21,11 +21,30 @@ function jumpTo(id: string) {
   section?.scrollIntoView({ block: 'start' })
 }
 
+/** 固定首列后，普通单元格也沿用原按钮打开依据和接收回焦。拖选、独立操作及浮层不触发行点击。 */
+function inspectRow({ currentTarget: row, target }: MouseEvent<HTMLTableRowElement>) {
+  if (!(target instanceof Element) || !row.contains(target) || target.closest('button, a')) return
+  const selection = window.getSelection()
+  if (selection && !selection.isCollapsed && selection.containsNode(row, true)) return
+  row.querySelector<HTMLButtonElement>('.row-claim')?.click()
+}
+
+/** 反向 Tab 时浏览器可能把首列下方也当成可见区域。只在聚焦独立按钮时为轮廓让出空间。 */
+function revealControl({ currentTarget: scroll, target }: FocusEvent<HTMLDivElement>) {
+  if (!target.matches('td button:focus-visible')) return
+  const button = target.getBoundingClientRect()
+  // 左边另有 16px 的横滚渐隐，不能压住按钮的焦点框。
+  const left = scroll.querySelector('th')!.getBoundingClientRect().right + 16 + 4
+  const right = scroll.getBoundingClientRect().right - 4
+  if (button.left < left) scroll.scrollLeft += button.left - left
+  else if (button.right > right) scroll.scrollLeft += button.right - right
+}
+
 /** 每行首列保留原生按钮。横线只表示该行没有提供此字段。 */
 function FactTable({ table, trace, shared, prepare }: {
   table: Exclude<Answer['facts'][number], Citation>; trace: Trace; shared?: string; prepare?: Props['prepare']
 }) {
-  return <div className="fact-scroll" role="region" aria-label="明细表" tabIndex={0}>
+  return <div className="fact-scroll" role="region" aria-label="明细表" tabIndex={0} onFocus={revealControl}>
     <table className="breakdown">
       <thead><tr><th scope="col">对象</th>
         {table.columns.map(name => <th scope="col" key={name}>{name}</th>)}
@@ -33,7 +52,8 @@ function FactTable({ table, trace, shared, prepare }: {
         {prepare && <th scope="col">行动</th>}
       </tr></thead>
       <tbody>{table.rows.map(({ entry, subject, values, notes }) =>
-        <tr key={entry.claim.claimId} data-selected={trace.selected === entry.claim}>
+        <tr key={entry.claim.claimId} data-selected={trace.selected === entry.claim}
+          onClick={trace.disabled ? undefined : inspectRow}>
           <th scope="row"><RunCitation entry={entry} trace={trace} variant="row">{displayTime(subject)}</RunCitation></th>
           {table.columns.map(name => {
             if (notes.has(name)) return <td key={name}>

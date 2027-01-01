@@ -6,6 +6,7 @@ from functools import cached_property
 from itertools import pairwise
 
 from ontology_agent.adapters.platform import DefinitionDetail
+from ontology_agent.agent.grounding import link_ends
 from ontology_agent.domain.event_window import event_instant
 from ontology_agent.domain.selection import DefinitionRef
 
@@ -14,8 +15,9 @@ from .gap_reads import needs_check
 from .interactive_breakdown import Action, Parts, location
 from .interactive_comparisons import _amount, show_comparison
 from .interactive_values import (
-    Statement, SubjectTitles, business_columns, cells, focused_labels, identity, lineage, link_origin, relation, role_of,
-    sentence, show_measure, show_row, show_rule, show_selection, show_set, shown, sources, stamp, subject, visible,
+    AdviceSource, Statement, SubjectTitles, _granted, business_columns, cells, focused_labels, identity, lineage,
+    link_origin, relation, role_of, sentence, show_measure, show_row, show_rule, show_selection, show_set, shown, sources,
+    stamp, subject, visible,
 )
 from .local_names import OutputRef
 from .measure_lookup import key as business_key, rows
@@ -55,6 +57,7 @@ class Outcome:
     deadlines: dict = field(default_factory=dict)
     missing: list = field(default_factory=list)
     parts: Parts | None = None
+    selection_covered: bool = False
 
     @cached_property
     def measurement(self):
@@ -83,6 +86,12 @@ class Outcome:
         data = self.fact.result
         key = self.line.subjects[0][1]
         return _rule_times(self, next(i for i in data.items if i["key"] == key))
+
+    @cached_property
+    def comparison(self):
+        """用本条共同来源找到两侧参与核算的原件，不能把共同来源当成时点的属主。"""
+        return next((i for i in self.fact.result.items
+                     if tuple((i.owner.detail.ref, k) for k in i.keys) == self.line.subjects), None)
 
     def covered_columns(self, node, row, own):
         """只收起按实键核准、已在判断中给出的原值。不同用途的同值列仍分别列出。"""
@@ -132,7 +141,8 @@ class Outcome:
             role = role_of(node, col)
             if role == "status" and type(raw) is str and raw.strip():
                 self.statuses[index, col.ref] = (title, col.definition["name"], raw)
-            if role == "deadline" and col.definition["baseType"] == "timestamp" and event_instant(raw):
+            if (role == "deadline" and col.definition["baseType"] == "timestamp" and event_instant(raw)
+                    and DefinitionRef(*col.ref) in _granted(node)):
                 self.deadlines[subject(node, row.key), col.ref] = col.definition["name"], raw
 
     def include(self, report, fact, node, row, anchor, parents, adjacent, active, *, titles, follow=True):
@@ -255,7 +265,9 @@ class Outcome:
             extra = tuple(pair for pair in focus if pair not in main.fields)
             lead = (main.lead or main.text) + (sentence("", extra) if extra else "")
             highlight = fields[0] if raw_first and fields else line.highlight
-            line = replace(line, lead=lead, highlight=highlight)
+            # 只有主句实际采用了这份正文，才可认定其中的表格字段已展示。
+            line = replace(line, lead=lead, highlight=highlight,
+                           embedded_fields=() if main.lead else main.embedded_fields)
         if isinstance(self.fact.result, Evaluated):
             # 条件、上游原值和过程时点已随证据归档，避免在每次判断后重新展开整条路径。
             more = tuple(pair for pair in fields if pair not in line.fields)
@@ -495,6 +507,21 @@ def _rule_times(outcome, item):
     return item["inputs"][related.left]["value"], roles[related.left], roles[related.right], pair
 
 
+def _rule_instants(outcome):
+    """关联最大值不带实键。只有规则主体沿原查询的直接边反查唯一，才能认领这笔上游的时刻。"""
+    data = outcome.fact.result
+    node = outcome.fact.original
+    parent = next(_single_origins(lineage(node, (outcome.line.subjects[0][1],))), None)
+    if not parent or node.via.link.ref not in data.rule.function.requires:
+        return
+    ends = link_ends(node.via.link.definition, node.owner.name, node.parent.owner.name, None)
+    for key, (field, at) in zip((data.related.left, data.related.right), outcome.timing[3], strict=True):
+        via = data.rule.rule["inputs"][key]["source"]["aggregate"]
+        if via["objectType"] == node.parent.owner.name and (_back(node.via), via["link"]) in (ends or ()):
+            column = next(r for r in data.rule.function.requires if r.kind == "property" and r.ref == field)
+            yield parent, column, at
+
+
 def _step(report, outcome):
     """只根据该笔已核事实提出下一步，不能把未核数量写成确定差额或已分配量。"""
     fact, line = outcome.fact, outcome.line
@@ -505,7 +532,7 @@ def _step(report, outcome):
     contacts = dict.fromkeys(name for names in outcome.contacts.values() for name in names)
     who = "向" + "、".join(contacts) if contacts else ""
     if isinstance(data, Compared):
-        item = next((i for i in data.items if tuple((i.owner.detail.ref, k) for k in i.keys) == line.subjects), None)
+        item = outcome.comparison
         if not item or item.gap:
             return None
         if data.op == "coverage" and item.right:
@@ -540,7 +567,9 @@ def _step(report, outcome):
     elif isinstance(data, Evaluated):
         if not outcome.timing:
             return None
-        limit, role, actual, _ = outcome.timing
+        limit, role, actual, pair = outcome.timing
+        if actual == "forecast" and pair[1][1] <= event_instant(data.as_of):
+            return None
         deadline = limit if role == "deadline" else None
         when = stamp(report, limit)
         action = (f"确认{title}能否提前至 {when}，若赶不上，落实备选安排"
@@ -641,10 +670,22 @@ def _follow_up_plan(report, steps):
     return inferred | plan, resolved
 
 
+def _selection_covered(selection, source, index):
+    """只认本次筛选直接依赖的逐笔判断。沿关系补查后终点可能合并，名单仍按原主体实键核对。"""
+    if not selection.matched or selection.unknown or not isinstance(source.result, Evaluated):
+        return False
+    for key in selection.matched:
+        target = subject(source.original, key)
+        if not any(o.fact is source and o.line.subjects == (target,) for o in index.get(target, ())):
+            return False
+    return True
+
+
 def _scope(outcome, plan):
     """None 表示未选，空元组表示整笔，其余只包含该笔被点选的分笔实键。"""
     if not plan:
-        return ()
+        # 全组跟进时，逐笔判断各自给出建议或缺项。对应的名单统计不再另算一笔待办。
+        return None if outcome.selection_covered else ()
     if outcome.parts and outcome.parts.proof.handle in plan:
         proof = outcome.parts.proof
         parts = plan[proof.handle]
@@ -663,11 +704,16 @@ def _actions(report, outcome, step, members):
     """先核实整笔是否有待办，再分项展示。选中已结清分笔时不能退回整笔催办。"""
     if not step or members is None:
         return ()
+    data = outcome.fact.result
     if not outcome.parts:
-        return (Action(step[0]),)
+        source = ()
+        if len(outcome.deadlines) == 1 and isinstance(data, (Measured, Evaluated)):
+            key, (_, due) = next(iter(outcome.deadlines.items()))
+            if isinstance(data, Measured) or outcome.timing[3][0] == (key[1].ref, event_instant(due)):
+                source = key
+        return (Action(step[0], note_source=source),)
     item, _ = outcome.measurement
-    measure = outcome.fact.result.definition.definition["measure"]["name"]
-    actions = tuple(outcome.parts.actions(report, item, outcome.deadlines, measure, members))
+    actions = tuple(outcome.parts.actions(report, item, outcome.deadlines, data, members))
     if members:
         return actions
     # 整笔的直接联系人只接收该笔的总缺口。不能把某个分笔的联系人当作整笔负责人。
@@ -695,6 +741,11 @@ def _explain_inactive(outcome, members):
         if line.matched or any(i.value is True and tuple((i.owner.detail.ref, k) for k in i.keys) == line.subjects
                                for i in data.items):
             closed = "两项一致，无需排查差异"
+    elif isinstance(data, Compared):
+        # 同一对象可能另有可执行的建议。独立计算只能说明自身的局限，不能否定其他判断。
+        basis = "时间差" if data.time_difference else "这项核算结果"
+        outcome.line = replace(line, advice_gap=f"仅凭{basis}不能确定后续处理。")
+        return
     elif isinstance(data, Evaluated) and data.items and line.subjects:
         if data.related and any(i["key"] == line.subjects[0][1]
                                 and i["outputs"][data.related.output].get("value") is False for i in data.items):
@@ -815,6 +866,9 @@ def _recommendations(report, outcomes, *, gaps=None):
         else:
             merged[id(parent), action.member].append(child.line)
             covered.add(id(child))
+    background = [] if plan else [o for o, _ in steps if o.line.advice_gap and isinstance(o.fact.result, Compared)
+                                  and o.fact.result.time_difference]
+    used = set()
     for outcome, step in steps:
         if id(outcome) in covered or _specific_follow_up(outcome, active):
             continue
@@ -834,8 +888,25 @@ def _recommendations(report, outcomes, *, gaps=None):
                 lead = f"{line.title}，{lead}"
             warning = "" if (id(outcome), action.member) in prioritized else action.warning
             targets = (action.member,) if action.member else line.subjects
+            source = None
+            if action.note_source:
+                source = AdviceSource(outcome.fact.handle, line.subjects[0], action.member, *action.note_source, bool(warning))
+            if background and line.evidence:
+                # 只认最后实际给出的提醒。已合并、未触发或撤下的预警不能消除独立缺项。
+                if isinstance(outcome.fact.result, Evaluated):
+                    used.update(_rule_instants(outcome))
+                elif not action.warning or warning:
+                    used.update(action.instants)
             yield outcome, replace(line, kind="advice", text=lead + action.text + warning + "。",
-                                   subjects=targets, priority=first)
+                                   subjects=targets, priority=first, note_source=source, time_fields=action.time_fields)
+    for outcome in background:
+        item = outcome.comparison
+        if not item or item.gap or item.value is None:
+            continue
+        if any(((v.owner.detail.ref, v.key), col.ref, event_instant(v.value)) in used
+               for col, (v,) in zip(outcome.fact.operands, (item.left, item.right), strict=True)):
+            line = outcome.line
+            outcome.line = replace(line, detail_limit=line.advice_gap, advice_gap="")
 
 
 def linked_outcomes(report, *, gaps=None):
@@ -872,7 +943,9 @@ def linked_outcomes(report, *, gaps=None):
     for fact in facts.values():
         if fact.selection:
             selection = show_selection(report, fact, titles=titles)
-            outcomes.append(Outcome(fact, replace(selection, group="selection-" + fact.handle)))
+            covered = not selection.subjects and _selection_covered(fact.selection, facts[fact.requires[0]], index)
+            outcomes.append(Outcome(fact, replace(selection, group="selection-" + fact.handle),
+                                    selection_covered=covered))
     # 补充原件只能从本组已签发的依赖里取。显式选择的名单也能独立作为主项。
     paths = []
     for handle in dict.fromkeys((*report.requested, *facts)):

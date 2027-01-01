@@ -9,7 +9,8 @@ from ontology_agent.domain.selection import DefinitionRef
 from .gap_evidence import GapEvidence
 from .gap_reads import needs_check
 from .interactive_values import (
-    Record, SubjectTitles, business_columns, identity, lineage, link_origin, relation, role_of, shown, stamp, subject,
+    Record, SubjectTitles, _granted, business_columns, identity, lineage, link_origin, relation, role_of, shown, stamp,
+    subject,
 )
 from .quantity_presentation import number
 from .read_result import Finding, column_key
@@ -58,7 +59,7 @@ class Progress:
             ref = DefinitionRef(*col.ref)
             focus = ref in report.focus
             at = event_instant(raw) if doc["baseType"] == "timestamp" else None
-            if at and role in ("forecast", "deadline"):
+            if at and role in ("forecast", "deadline") and ref in _granted(node):
                 index = self.forecasts if role == "forecast" else self.deadlines
                 index[who, col.ref] = doc["name"], raw
             if not focus and (doc["baseType"] == "date" or at and role not in ("forecast", "actualTime", "deadline")):
@@ -102,8 +103,34 @@ class Action:
 
     text: str
     member: tuple = ()
-    alert: tuple = ()
+    instants: tuple = ()
     warning: str = ""
+    note_source: tuple = ()
+    time_fields: tuple = ()
+
+    @property
+    def alert(self):
+        """合并同一预警仍按两项原始时刻和列判断。另行核对时间差时还需各自的对象键。"""
+        return tuple((column.ref, at) for _, column, at in self.instants) if self.warning else ()
+
+
+def _stages(report, measured, main):
+    """只认这笔核算按明细边实际选取的时序列。按发布顺序给出候选，签发后才可用获准的列名。"""
+    rule = measured.binding.rule
+    owner = rule.detail_link.target
+    columns = {c.ref.ref: c for group in main.sources if group.around == rule.detail_link for c in group.select
+               if c in measured.binding.detail_select and c not in (
+                   owner.primary_key, rule.detail_subject_key, rule.detail_parent_key,
+               )}
+    refs, names = [], []
+    for key in measured.definition.definition["measure"].get("timestamps", ()):
+        col = columns.get(key)
+        if not col or col.definition["baseType"] != "timestamp" or owner.detail.ref not in col.requires:
+            continue
+        refs.append((owner.detail.ref, col.ref))
+        if refs[-1] in getattr(report, "time_fields", ()):
+            names.append(col.definition["name"])
+    return tuple(refs), "、".join(names)
 
 
 @dataclass
@@ -197,9 +224,10 @@ class Parts:
                 notes.append(f"各笔{label}合计比基准多 {number(delta.copy_abs())} {main.unit}。")
             terms = " + ".join(number(p.baseline) for p in self.check.parents)
             formulas.append(f"{number(main.baseline)} − ({terms}) = {number(delta)} {main.unit}")
-        fields = ((what, "".join(notes)),) if notes else ()
-        return replace(line, text=line.text + "".join(notes), evidence=tuple(dict.fromkeys((*line.evidence, *records))),
-                       fields=(*line.fields, *fields), lead="" if notes else line.lead,
+        detail = "".join(notes)
+        fields = ((what, detail),) if detail else ()
+        return replace(line, text=line.text + detail, evidence=tuple(dict.fromkeys((*line.evidence, *records))),
+                       fields=(*line.fields, *fields), embedded_fields=fields, lead="" if detail else line.lead,
                        formula="。".join((line.formula.rstrip("。"), *formulas)) + "。",
                        gap=line.gap + "".join(gaps))
 
@@ -209,47 +237,69 @@ class Parts:
             if needs_check(part) and (not members or subject(self.proof.result, part.key) in members):
                 yield part, self.progress.get(part.key, Progress())
 
-    def actions(self, report, main, deadlines, measure, members=()):
+    def actions(self, report, main, deadlines, measured, members=()):
         """每个分笔和未归属差额各给一项建议。点选只覆盖该笔，不能顺带催办整组。"""
         what = relation(self.proof.result)
+        owner = measured.source.original.owner.detail.ref
+        unassigned = ((owner, self.key), owner)
         if not self.check.parents:
             if members:
                 return
             if self.check.gap:
                 yield Action(f"核对{what}的关联记录，找出差额对应的分笔")
             else:
-                yield Action(f"确认这 {number(main.difference)} {main.unit}对应的{what}和预计补齐时间")
+                yield Action(f"确认这 {number(main.difference)} {main.unit}对应的{what}和预计补齐时间",
+                             note_source=unassigned)
             return
         if not members and self.check.difference and self.check.difference > 0:
-            yield Action(f"落实剩余 {number(self.check.difference)} {main.unit}的{what}安排")
+            yield Action(f"落实剩余 {number(self.check.difference)} {main.unit}的{what}安排和预计补齐时间",
+                         note_source=unassigned)
+        measure = measured.definition.definition["measure"]["name"]
+        fields, stages = _stages(report, measured, main)
+        now = event_instant(report.intent.as_of)
         for part, progress in self.pending(members):
             names = "、".join(progress.names)
             who = f"向{names}" if names else ""
             name, _ = self._name(part)
             details = dict.fromkeys(value for _, value, role, _, _ in progress.fields.values() if role == "status")
+            has_status = bool(details)
             details.update(progress.locations)
+            limits = deadlines | progress.deadlines
+            source = next(iter(limits)) if len(limits) == 1 else ()
+            # 预测可能只代表中间环节。保留列名，不把过期预测写成当前风险。
+            late = ""
+            instants = ()
+            due_label, due = limits[source] if source else ("", None)
+            if len(progress.forecasts) == 1:
+                forecast, (label, when) = next(iter(progress.forecasts.items()))
+                if event_instant(when) > now:
+                    if due and event_instant(when) > event_instant(due):
+                        instants = ((*source, event_instant(due)), (*forecast, event_instant(when)))
+                        late = (f"。{label} {stamp(report, when)} 晚于{due_label} {stamp(report, due)}，"
+                                f"{who}核实能否提前，尽早向协调方预警，赶不上时安排补足")
+                    else:
+                        details[f"{label} {stamp(report, when)}"] = None
             if details:
                 name += f"（{'、'.join(details)}）"
-            limits = deadlines | progress.deadlines
-            # 预测可能只代表中间环节。只有唯一、未过期且确实晚于时限的预测可用于建议。
-            late = ""
-            alert = ()
-            if len(limits) == 1 and len(progress.forecasts) == 1:
-                (_, forecast), (label, when) = next(iter(progress.forecasts.items()))
-                (_, deadline), (due_label, due) = next(iter(limits.items()))
-                if event_instant(when) > max(event_instant(due), event_instant(report.intent.as_of)):
-                    alert = ((deadline.ref, event_instant(due)), (forecast.ref, event_instant(when)))
-                    late = f"。{label} {stamp(report, when)} 晚于{due_label} {stamp(report, due)}，确认能否提前或另行补足"
+            target = subject(self.proof.result, part.key)
+            if part.eligible is not False and (part.gap or part.difference is None):
+                action = f"{who}核对{name}的计入依据和单位"
+                yield Action(action, target, instants, late, source if late else ())
+                continue
             if part.eligible is False:
                 amount = f"的 {number(part.baseline)} {part.unit}" if part.baseline is not None and part.unit else ""
-                action = f"{who}核对{name}{amount}还缺哪些条件才能计入“{measure}”"
-            elif part.gap or part.difference is None:
-                action = f"{who}核对{name}的计入依据和单位"
+                question = f"预计何时能符合“{measure}”的计入条件"
             else:
-                amount = f"{number(part.difference)} {part.unit}"
-                action = f"跟进{name}剩余的 {amount}，{who}确认何时能计入“{measure}”"
-                if not late and len(limits) == 1:
-                    _, due = next(iter(limits.values()))
-                    if event_instant(due) > event_instant(report.intent.as_of):
-                        action = f"跟进{name}剩余的 {amount}，{who}确认到 {stamp(report, due)} 能计入“{measure}”的数量"
-            yield Action(action, subject(self.proof.result, part.key), alert, late)
+                amount = f"剩余的 {number(part.difference)} {part.unit}"
+                question = f"预计何时能计入“{measure}”"
+                if due and not late and event_instant(due) > now:
+                    instants = ((*source, event_instant(due)),)
+                    question = f"预计何时办妥，到 {stamp(report, due)} 有多少能计入“{measure}”"
+            action = f"跟进{name}{amount}，"
+            if has_status:
+                action += "催办当前环节，"
+            action += f"{'' if late else who}确认{question}"
+            if stages:
+                action += f"（按{stages}核对）"
+            risk = late or part.difference is not None and part.difference > 0
+            yield Action(action, target, instants, late, source if risk else (), fields)

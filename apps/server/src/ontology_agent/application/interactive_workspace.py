@@ -8,7 +8,7 @@ from random import uniform
 from secrets import token_urlsafe
 from typing import TYPE_CHECKING
 
-from ontology_agent.adapters.models.read_responses import ReadDispatch, TemporaryReadFailure, read_dispatch
+from ontology_agent.adapters.models.read_responses import ReadDispatch, ReadOutputLimit, TemporaryReadFailure, read_dispatch
 from ontology_agent.adapters.models.read_tools import ReadCall, ReadPacket
 from ontology_agent.adapters.platform import CatalogRef
 from ontology_agent.adapters.platform.discovery import read_time_left
@@ -186,6 +186,7 @@ async def investigate(
     attempts = 0
     calls: tuple[ReadCall, ...] = ()
     failure = None
+    stop_reason = None
     report = None
     time_left = read_time_left.get()
     turn_start = None
@@ -227,7 +228,7 @@ async def investigate(
 
         try:
             # 不把选择写入原问或工具，重试和补答只使用登记时绑定的模型与档位。
-            target = ReadDispatch(dispatch, current=bound if followup else None) if profile is None else ReadDispatch(
+            target = ReadDispatch(dispatch, current=bound) if profile is None else ReadDispatch(
                 dispatch, profile.requested_model, profile.effort, bound,
             )
             with observing_reads(access, used + attempts, stage, retry_index), read_dispatch.set(target):
@@ -242,7 +243,8 @@ async def investigate(
 
     async def reason(_: Progress) -> Progress:
         """只为已确认的临时传输故障另开尝试。工具执行、核验和平台调用均在重试范围外。"""
-        nonlocal calls, failure, turn_start, shortest, closing
+        nonlocal calls, failure, stop_reason, turn_start, shortest, closing
+        transport_failed = False
         try:
             for retry in range(proposals.retries + 1):
                 if sets.check():
@@ -268,6 +270,7 @@ async def investigate(
                         raise
                     raise ModelBudgetExceeded
                 except TemporaryReadFailure as exc:
+                    transport_failed = True
                     if sets.check():
                         return {"status": "stale"}
                     # 末次只能整理已有事实。若尚无事实，不能拿它再查一次或凭空交付。
@@ -286,6 +289,13 @@ async def investigate(
                         await sleep(delay)
         except ModelBudgetExceeded:
             failure = "budget"
+            # 退避余额不足、额度被外部改写都不能作为提前交付建议的依据。
+            if not transport_failed and budget_current():
+                stop_reason = "budget"
+            return {"status": "limited"}
+        except ReadOutputLimit:
+            failure = "read_model_error"
+            stop_reason = "output_limit"
             return {"status": "limited"}
         except PermissionError:
             # 外发许可失效后不再请求模型。仍由交付端核对已有结果的独立查看与取证权限。
@@ -324,9 +334,12 @@ async def investigate(
                 report = MeaningQuestion(access, prompt, remaining, basis(), intent, sdk.remaining, sets._reads, goal)
                 return {"status": "clarify"}
             failure = "budget"
-        if not case.done and not failure and grant.calls_left:
-            return {"status": "continue"}
-        result = case.finish(goal, pending is not None)
+        reason = stop_reason
+        if not case.done and not failure:
+            if grant.calls_left:
+                return {"status": "continue"}
+            reason = "budget"
+        result = case.finish(goal, pending is not None, reason)
         if isinstance(result, GroupReport):
             # 尚需补查时，模型可能已暂选部分结果。保留该选择和原件，但不能算完整交付。
             report = replace(result, partial=True) if failure == "budget" else result

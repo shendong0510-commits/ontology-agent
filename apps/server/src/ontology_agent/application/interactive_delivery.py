@@ -2,6 +2,7 @@
 
 from collections import Counter
 
+from .advice_notes import explain_advice
 from .evidence_lineage import evidence_path
 from .group_totals import missing_total
 from .interactive_outcomes import linked_outcomes
@@ -9,9 +10,21 @@ from .interactive_values import Statement, _verdict, pending_filters
 from .object_links import ObjectLookup
 
 
-def _items(line: Statement, cid: str, refs):
+def _identity_labels(lines):
+    """汇总、单笔与建议共用同一份标题。同一原件若有多种用途，不能按出现顺序选一个。"""
+    roles = {}
+    for _, line in lines:
+        for record, role in line.identity_roles:
+            if roles.setdefault(record, role) != role:
+                roles[record] = None
+    return {record: f"{role} · {record.title}" for record, role in roles.items()
+            if role and record.title != role and not record.title.startswith(f"{role} · ")}
+
+
+def _items(line: Statement, cid: str, refs, *, labels=None):
     """同一份原件在事实和建议间共用引用。来路或获准列不同的原件仍须分别核对。"""
-    return [dict(ref=refs.setdefault(item, f"{cid}_{i}"), state="verified", label=item.title, coverage=item.coverage,
+    return [dict(ref=refs.setdefault(item, f"{cid}_{i}"), state="verified",
+                 label=labels.get(item, item.title) if labels else item.title, coverage=item.coverage,
                  values=[dict(name=n, value=v) for n, v in item.values])
             for i, item in enumerate(dict.fromkeys(line.evidence), 1)]
 
@@ -33,7 +46,7 @@ def _single_summary(first: Statement, others):
     """单笔默认只显示直答，补回本笔已核字段。另有同源明细表时仍让表格逐笔说明。"""
     sources = set(first.subjects) | {r.source for r in first.evidence if r.source}
     sizes = Counter(line.group for line in others)
-    covered = set()
+    covered = set(first.embedded_fields)
     for line in others:
         if sources.isdisjoint(line.subjects):
             continue
@@ -129,6 +142,8 @@ def _limits(facts):
 def statements(report, *, gaps=None):
     """交付和行动接续共用原断言顺序及结构化来源，不反解析正文或公开编号。"""
     lines = tuple(dict.fromkeys((*linked_outcomes(report, gaps=gaps), *pending_filters(report))))
+    if getattr(report, "notes", ()):
+        lines = explain_advice(report, lines)
     for i, line in enumerate(lines, 1):
         yield f"{report.prefix}_{i}", line
 
@@ -137,15 +152,18 @@ def project(report, ref, claim, *, object_link: ObjectLookup | None = None):
     """展示文本只由当前复核通过的结构化值产生，模型提供的自由文本不进入业务结论。"""
     claims, facts, refs, groups, sources = [], [], {}, {}, set()
     unresolved = []
-    for cid, line in statements(report, gaps=unresolved):
-        items = _items(line, cid, refs)
+    lines = tuple(statements(report, gaps=unresolved))
+    labels = _identity_labels(lines) if claim else None
+    for cid, line in lines:
+        items = _items(line, cid, refs, labels=labels)
         if claim and claim != cid:
             continue
         if not items:
             continue
         if claim:
+            limitation = line.limitation + line.detail_limit
             detail = dict(claimId=claim, items=items, formula=line.formula,
-                          limitations=[line.limitation] if line.limitation else [])
+                          limitations=[limitation] if limitation else [])
             if path := evidence_path(line, refs):
                 detail["lineage"] = path
             # 引用在各断言间复用，公开定位只对这次打开的原件逐条授权。
