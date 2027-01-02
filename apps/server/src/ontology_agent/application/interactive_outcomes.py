@@ -478,11 +478,13 @@ def _missing_links(report, paths, index, outcomes, titles):
 
 def _merge(first, second):
     """同一笔的关联缺项随判断交付。不同目标各自保留完整的来源和建议。"""
+    # 只有每条缺项都有可汇总的原因时，才能用计数代替两条原文。
+    counted = all(not line.gap or line.limits for line in (first, second))
     return replace(first, text="".join(dict.fromkeys((first.text, second.text))),
                    evidence=tuple(dict.fromkeys((*first.evidence, *second.evidence))),
                    formula="。".join(dict.fromkeys(x.rstrip("。") for x in (first.formula, second.formula))) + "。",
-                   limits=(*first.limits, *second.limits) if not first.gap or first.limits else (),
-                   gap="".join(dict.fromkeys((first.gap, second.gap))))
+                   limits=(*first.limits, *second.limits) if counted else (),
+                   gap=first.gap + second.gap, local_limit=None if second.gap else first.local_limit)
 
 
 def _rule_times(outcome, item):
@@ -755,15 +757,19 @@ def _explain_inactive(outcome, members):
             rule = data.rule.function
             name = rule.definition.get("name")
             label = f"「{name.strip()}」" if isinstance(name, str) and name.strip() else "这项判断"
-            outcome.line = replace(line, advice_gap=f"仅凭{label}不能确定后续处理。",
+            gap = f"仅凭{label}不能确定后续处理。"
+            outcome.line = replace(line, advice_gap=gap, local_limit=gap,
                                    advice_source=DefinitionRef(*rule.ref))
             return
-    reason = "缺少待办状态或处理依据，无法确定下一步" if line.subjects else "未核实可跟进的对象"
-    text = closed or reason
-    gap = "" if closed else (f"{line.title}，" if line.title else "") + reason + "。"
-    outcome.line = replace(line, text=line.text + text + "。", advice_gap=gap,
-                           fields=(*line.fields, ("跟进", text)) if line.fields else (),
-                           lead=line.lead + text + "。" if line.lead and not line.fields else line.lead)
+    if not closed:
+        reason = "缺少待办状态或处理依据，无法确定下一步。" if line.subjects else "未核实可跟进的对象。"
+        gap = (f"{line.title}，" if line.title else "") + reason
+        own = isinstance(data, ObjectSet) and not outcome.fact.selection and not members
+        outcome.line = replace(line, advice_gap=gap, local_limit=reason if own else None)
+        return
+    outcome.line = replace(line, text=line.text + closed + "。",
+                           fields=(*line.fields, ("跟进", closed)) if line.fields else (),
+                           lead=line.lead + closed + "。" if line.lead and not line.fields else line.lead)
 
 
 def _earliest(report, group):
@@ -909,6 +915,28 @@ def _recommendations(report, outcomes, *, gaps=None):
             outcome.line = replace(line, detail_limit=line.advice_gap, advice_gap="")
 
 
+def _local_limit(outcome, line, consumed):
+    """只给能从实际原件定位的独立判断标注缺项。名单、合计及其他继续依赖本项的结果仍整体说明。"""
+    if (not line.limitation or line.gap and line.advice_gap or outcome.fact.handle in consumed
+            or len(line.subjects) != 1 or not any(r.source == line.subjects[0] for r in line.evidence)):
+        return None
+    data = outcome.fact.result
+    if not isinstance(data, Compared):
+        return line.local_limit if line.title else None
+    # 一笔自身的两列可单独解释。共用端点、多值、缺边和对账名单的未决会影响别的判断。
+    item = outcome.comparison
+    if (data.op != "difference" or not item or len(item.left) != 1 or len(item.right) != 1
+            or any((v.owner.detail.ref, v.key) != line.subjects[0] for v in (*item.left, *item.right))):
+        return None
+    if line.advice_gap and line.title:
+        return line.advice_gap
+    if (item.gap == "missing_input" and not outcome.missing and not line.title
+            and all(isinstance(col, DefinitionDetail) for col in outcome.fact.operands)):
+        # 缺原值的比较只有原句，没有表格行。该句已经给出两侧实读列及缺项。
+        return ""
+    return None
+
+
 def linked_outcomes(report, *, gaps=None):
     """主项先给判断，补充事实按每笔归属并入。真实截取的子集单独标明范围。"""
     facts = {f.handle: f for f in report.facts}
@@ -969,6 +997,8 @@ def linked_outcomes(report, *, gaps=None):
             order[handle] = min(order[h] for h in (handle, *inputs) if h in order)
     for handle, proof in expanded.items():
         order[handle] = min(order.get(handle, len(order)), order.get(proof.handle, len(order)))
+    consumed = {source for fact in report.facts for source in fact.requires}
+
     def position(o):
         step = advice.get(id(o))
         rank = 0 if o.primary else order.get(o.fact.handle, len(order))
@@ -978,7 +1008,8 @@ def linked_outcomes(report, *, gaps=None):
         key = outcome.line.group or outcome.fact.handle
         if isinstance(outcome.fact.result, Compared) and outcome.fact.result.op == "equal" and outcome.line.fields:
             key = "checks"
-        line = replace(outcome.statement(), group=key)
+        line = outcome.statement()
+        line = replace(line, group=key, local_limit=_local_limit(outcome, line, consumed))
         if line.matched and any(o.fact is outcome.fact and not o.line.matched for o in outcomes):
             line = replace(line, supporting=True)
         if getattr(outcome.fact, "subset", False):

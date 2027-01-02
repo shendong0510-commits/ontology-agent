@@ -169,6 +169,8 @@ def show_comparison(report, fact, *, titles=None):
     sides = [_operand(report, refs[key], field, op=data.op, instant=data.time_difference, titles=titles)
              for key, field in zip(fact.requires, fact.operands)]
     identity = all(side[3] for side in sides)
+    # 缺值的比较单独成句。只有多笔已核时间差可能排成表格，单笔仍直接读完整原句。
+    time_rows = data.time_difference and sum(not item.gap for item in data.items) > 1
     same, compared = [], []
     for item in data.items:
         targets = tuple((item.owner.detail.ref, key) for key in item.keys)
@@ -234,9 +236,16 @@ def show_comparison(report, fact, *, titles=None):
                 seconds = value.copy_abs()
                 whole = int(seconds)
                 elapsed = f"{whole // 60} 分钟" if seconds == whole and whole % 60 == 0 else f"{number(seconds)} 秒"
-                text = f"{prefix}{parts[0]} 比 {parts[1]} {direction} {elapsed}。"
+                delta = f"{direction} {elapsed}"
+                comparison = f"{parts[0]} 比 {parts[1]} {delta}"
             else:
-                text = f"{prefix}{parts[0]} 与 {parts[1]} 是同一时刻，相差 0 秒。"
+                delta = "0 秒"
+                comparison = f"{parts[0]} 与 {parts[1]} 是同一时刻，相差 {delta}"
+            text = f"{prefix}{comparison}。"
+            if time_rows:
+                # 两端可能同名。整项保留方向和时刻，不能按列名合并，也不让附加状态取代比较。
+                fields = (("时间差", comparison),)
+                highlight = ("时间差", delta)
             proof.append(Record((title or "本组") + " · 时间差", pairs, formula, targets))
         elif data.op == "total":
             operands = {v.key: v for v in (*item.left, *item.right)}

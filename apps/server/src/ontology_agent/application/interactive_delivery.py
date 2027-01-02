@@ -128,15 +128,64 @@ def _summary(facts):
     return f"{owner}{n} 笔记录的{label}分别为{values}。", refs
 
 
-def _limits(facts):
-    """正文合并同一原因，单条原件保留完整缺项及其影响。"""
-    # 收起辅助记录后，只在表下汇总可见行的缺项，避免同一列的缺项数比行数还多。
-    missing = [line for line, _ in facts if line.limitation]
-    shown = [line for line in missing if not line.supporting or not line.subjects] or missing
-    reasons = Counter(label for line in shown for label in dict.fromkeys(line.limits))
-    other = {line.advice_source or line.limitation: line.limitation for line in shown if not line.limits}
-    details = "，".join(f"{n} 条{label}" for label, n in reasons.items())
-    return "".join(other.values()) + (details + "。" if details else "")
+def _place_limit(goal, line, claim):
+    """直答可代替单笔原句，表格只显示字段。给实际可见的各个位置填入同一条说明。"""
+    direct = goal.get("summaryRefs") == [claim["claimId"]]
+    if line.local_limit is None:
+        return False
+    if goal.get("summary") and claim.get("role") == "supporting":
+        # 有引用也不保证摘要沿用了原句。仅限本笔独占直答且能完整补入说明时收回整体提示。
+        if not direct or not line.local_limit:
+            return False
+    if not line.local_limit:
+        return True
+    if row := claim.get("row"):
+        name = "跟进" if line.advice_gap else "缺项"
+        if any(cell["name"] == name for cell in row["fields"]):
+            return False  # 同名业务列不能改写，也不能据其文字推断已显示了缺项。
+        row["fields"].append(dict(name=name, value=line.local_limit))
+    claim["text"] += line.local_limit
+    if direct:
+        goal["summary"] += line.local_limit
+    return True
+
+
+def _limits(goal, facts):
+    """只收回有同源、同主体的可见说明。独立缺项即使只在折叠来源里也须留在整体。"""
+    seen = {key for line, _ in facts for key in line.explained_limits}
+    shared = seen | {key for line, _ in facts if line.local_limit is None for key, _ in line.limits}
+    visible = set()
+    pending = []
+    for line, claim in facts:
+        if not line.limitation:
+            continue
+        # 角色在直答生成后才确定。没有摘要时工作台会展开辅助项，摘要已列的一笔也不算收起。
+        if (not goal.get("summary") or claim.get("role") != "supporting"
+                or claim["claimId"] in goal.get("summaryRefs", ())):
+            visible.update(key for key, _ in line.limits)
+        if not any(key in shared for key, _ in line.limits) and _place_limit(goal, line, claim):
+            seen.update(key for key, _ in line.limits)
+        else:
+            pending.append(line)
+    reasons, folded, other = Counter(), Counter(), {}
+    for line in pending:
+        if not line.limits or line.advice_gap:
+            key = line.advice_source if not line.gap else None
+            other.setdefault(key or (line.subjects, line.evidence, line.limitation), line.limitation)
+            continue
+        for key, label in line.limits:
+            if key not in seen:
+                reasons[label] += 1
+                if key not in visible:
+                    folded[label] += 1
+                seen.add(key)
+    details = []
+    for label, n in reasons.items():
+        scope = ""
+        if hidden := folded[label]:
+            scope = "（仅列在来源依据中）" if hidden == n else f"（其中 {hidden} 条仅列在来源依据中）"
+        details.append(f"{n} 条{label}{scope}")
+    return "".join(other.values()) + ("，".join(details) + "。" if details else "")
 
 
 def statements(report, *, gaps=None):
@@ -159,6 +208,8 @@ def project(report, ref, claim, *, object_link: ObjectLookup | None = None):
         if claim and claim != cid:
             continue
         if not items:
+            if line.limitation and line.kind == "fact":
+                unresolved.append(line.limitation)
             continue
         if claim:
             limitation = line.limitation + line.detail_limit
@@ -188,7 +239,7 @@ def project(report, ref, claim, *, object_link: ObjectLookup | None = None):
         return None
     goal = dict(goalId=report.goal, kind="fact", coverage="complete")
     if not claims:
-        goal.update(coverage="unknown", gap="未查到能回答这个问题的相关记录。")
+        goal.update(coverage="unknown", gap="".join(unresolved) or "未查到能回答这个问题的相关记录。")
     elif facts:
         goal["sourceCount"] = len(sources)
         summary, ids = _summary(facts)
@@ -196,10 +247,14 @@ def project(report, ref, claim, *, object_link: ObjectLookup | None = None):
             goal["summary"] = summary
             if ids:
                 goal["summaryRefs"] = ids
-        gaps = _limits(facts) + "".join(unresolved)
+        gaps = _limits(goal, facts) + "".join(unresolved)
         if missing_total({f.handle: f for f in report.facts}, report.requested, report.focus):
             gaps += "尚未核实合计，以上仅列出已查记录。"
-        if gaps or report.partial:
-            goal.update(coverage="partial", gap=gaps or "补查未完成，以上是已经核实的结果。")
+        if not gaps and report.partial:
+            gaps = "补查未完成，以上是已经核实的结果。"
+        if gaps:
+            goal["gap"] = gaps
+        if gaps or any(line.limitation for line, _ in facts):
+            goal["coverage"] = "partial"
     return {**ref, "readOnly": True, "endReason": "delivered" if claims else "insufficient_evidence",
             "goals": [goal], "claims": claims}

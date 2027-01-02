@@ -114,9 +114,14 @@ export function RunResults({ run, rehearsal, shared, disabled, selected, inspect
   if (run.status === 'ended' && run.guide) return <p id="run-guide" tabIndex={-1} role="status">{run.guide.text}</p>
   const label = observationLabel(rehearsal)
   const trace = { label, disabled, selected, inspect, trigger }
-  function sentence(entry: Citation) {
+  function sentence(entry: Citation, additional: Citation[] = []) {
+    const text = displayTime(entry.claim.text)
+    const refs = [entry, ...additional]
     return <div className="claim-line" key={entry.claim.claimId}>
-      <RunCitation entry={entry} trace={trace}>{displayTime(entry.claim.text)}</RunCitation>
+      {refs.length > 1 && text}
+      {refs.map(ref => <RunCitation key={ref.claim.claimId} entry={ref} trace={trace}>
+        {refs.length === 1 ? text : undefined}
+      </RunCitation>)}
       {!shared && <p className="process">{label} {displayTime(entry.claim.asOf)}</p>}
     </div>
   }
@@ -138,7 +143,7 @@ export function RunResults({ run, rehearsal, shared, disabled, selected, inspect
           {advice.length > 0 && facts.filter(fact => 'rows' in fact).length > 1 &&
             <button className="note-link" onClick={() => jumpTo('advice-' + i)}>查看建议</button>}
         </p>}
-        {facts.map(fact => 'claim' in fact ? sentence(fact) :
+        {facts.map(fact => 'claim' in fact ? sentence(fact, fact.additional) :
           <FactTable key={fact.rows[0].entry.claim.claimId} table={fact} trace={trace} shared={shared} prepare={prepare} />)}
         {goal.gap && <p className="offline">{displayTime(goal.gap)}</p>}
         {advice.length > 0 && <section className="result-advice">

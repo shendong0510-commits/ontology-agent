@@ -14,6 +14,7 @@ from ontology_agent.domain.selection import DefinitionRef
 from .event_delivery import DeliveryAccess
 from .first_lookup import FirstLookup
 from .goal_intake import _primary, _unit_ref, _value_columns
+from .interactive_observations import rejected_range
 from .object_plan import ValueAccess, ValuePolicy
 from .path_plan import PathAccess, PathPolicy
 from .published_event import EventIntent
@@ -170,19 +171,27 @@ def plan_set(
     primary = _primary(rows[owner], props)
     if not primary:
         raise QuantityGap("missing_key")
-    predicates = bind_filters(
-        session, catalog, next(r for r in catalog if DefinitionRef(*r) == owner), where, intent, right.plant,
-        inherited=inherited,
-    )
-    restrictions = _restrictions(session, owner, rows, props, scope, intent, right)
+    try:
+        predicates = bind_filters(
+            session, catalog, next(r for r in catalog if DefinitionRef(*r) == owner), where, intent, right.plant,
+            inherited=inherited,
+        )
+        restrictions = _restrictions(session, owner, rows, props, scope, intent, right)
+    except QuantityGap as exc:
+        # 编号绑定或分区声明在比较前已被拒，不能把同一个错误码都归给显式条件。
+        if str(exc) == "invalid_range":
+            rejected_range("binding")
+        raise
     # 用户限定与已核系统条件矛盾时，返回范围错误，不能让两项矛盾的等式产生一个貌似真实的零结果。
     for system in restrictions:
         kind = rows[system.field]["baseType"]
-        if any(
-            p.field == system.field and p.op == "eq" and _value(kind, p.value) != _value(kind, system.value)
-            for p in predicates
-        ):
-            raise QuantityGap("invalid_range")
+        for p in predicates:
+            if p.field != system.field or p.op != "eq":
+                continue
+            actual, required = _value(kind, p.value), _value(kind, system.value)
+            if actual != required:
+                rejected_range("binding" if actual is None or required is None else "condition")
+                raise QuantityGap("invalid_range")
     # 主键仅供平台定位。附带标识优先采用正式编号或名称，不为列表取回无关的状态和量值。
     identity = identity_columns(((owner, right),), rows, {owner: primary}, props)[owner]
     display = tuple(r for r in identity if rows[r].get("role") in ("name", "code")) or identity

@@ -20,6 +20,7 @@ _RESULTS = {"rejected", "failed", "expired", "budget_exhausted", "cancelled",
             "waiting_input", "insufficient_evidence", "delivered"}
 _TERMINAL = {"deliver": "delivered", "clarify": "waiting_input"}
 _STATUS = {"ok": "completed", "empty": "empty", "partial": "partial", "invalid": "gap", "selected": "selected"}
+_SCOPE_CAUSES = ("binding", "condition", "dependent")
 _SERIES = {"calls": MAX_SDK, "models": _MAX_CALLBACKS, "tools": _MAX_TOOLS, "backoffs": _MAX_CALLBACKS}
 _WIRE = ("sent", "outcome", "start_ns", "end_ns", "repair", "input_tokens", "output_tokens",
          "cached_tokens", "reasoning_tokens")
@@ -63,6 +64,7 @@ class ToolActivity:
     status: str | None = None
     gap: str | None = None
     reused: bool = False
+    scope: str | None = None
 
 
 # 同图的子任务可以共享已进入的工具。另一次领取即使序号相同也不能接收这里的 SDK。
@@ -73,6 +75,12 @@ def reused() -> None:
     """整项命中或仅复用相同条件下的已批列时调用。不能用没有 SDK 请求倒推复用。"""
     if scope := _scope.get():
         scope[2].reused = True
+
+
+def rejected_range(cause: str) -> None:
+    """只记录实际集合读取的拒绝类别，忽略复核或生成纠错候选时的试绑定。"""
+    if (scope := _scope.get()) and scope[1]["name"] == "read_set":
+        scope[2].scope = cause
 
 
 class Timeline:
@@ -186,6 +194,9 @@ class Timeline:
                     if activity.reused and outcome == "completed":
                         outcome = "reused"
                     row.update(outcome=outcome, gap=activity.gap, reused=activity.reused)
+                    if activity.scope is not None:
+                        _require(_in(activity.scope, _SCOPE_CAUSES))
+                        row["scope"] = activity.scope
             except (Exception, CancelledError):
                 self.failed = True
 
@@ -267,12 +278,14 @@ def _callbacks(models: list[dict], waits: list[dict], calls: list[dict], elapsed
     return turns
 
 
-def _operations(attempt: dict, turns: dict[int, dict]) -> None:
-    """依据显式归属验证 SDK 起止。没有平台请求的本地比较和复用也各算一项工具。"""
+def _operations(attempt: dict, turns: dict[int, dict]) -> dict[str, int]:
+    """核对 SDK 归属并汇总有直接依据的范围拒绝。旧记录没有分类，不按缺口顺序补猜。"""
     elapsed, tools = attempt["elapsed_ns"], attempt["tools"]
-    previous = batch = 0
+    previous = batch = scope_turn = 0
+    counts = dict.fromkeys(_SCOPE_CAUSES, 0)
     for i, row in enumerate(tools, 1):
-        _fields(row, "number turn name gap reused start_ns end_ns outcome")
+        classified = type(row) is dict and "scope" in row
+        _fields(row, "number turn name gap reused start_ns end_ns outcome" + (" scope" if classified else ""))
         _interval(row, elapsed)
         turn, name, outcome, gap = row["turn"], row["name"], row["outcome"], row["gap"]
         _require(_int(row["number"]) and row["number"] == i and _int(turn, len(turns), max(1, previous))
@@ -290,6 +303,16 @@ def _operations(attempt: dict, turns: dict[int, dict]) -> None:
                  and (gap != "mixed_clarify" or name == "clarify" and outcome == "gap")
                  and (outcome != "reused" or row["reused"])
                  and (not row["reused"] or outcome in {"reused", "partial", "empty"}))
+        if classified:
+            cause = row["scope"]
+            _require(_in(cause, counts) and outcome == "gap")
+            if cause == "dependent":
+                _require(turn == scope_turn and gap == "missing_source"
+                         and name in {"read_set", "measure", "evaluate", "compare", "deliver"})
+            else:
+                _require(name == "read_set" and gap == "scope_conflict")
+                scope_turn = turn
+            counts[cause] += 1
         if name in _TERMINAL:
             _require(outcome in _ENDS | {"gap"} and (outcome != "completed" or (
                 i == len(tools) and turn == len(turns) and _TERMINAL[name] == attempt["result"]
@@ -308,6 +331,7 @@ def _operations(attempt: dict, turns: dict[int, dict]) -> None:
             owner = tools[number - 1]
             _require(owner["name"] != "request_follow_up" and not owner["reused"]
                      and owner["start_ns"] <= row["start_ns"] <= row["end_ns"] <= owner["end_ns"])
+    return counts if scope_turn else {}
 
 
 def metrics(attempt: dict) -> dict:
@@ -324,7 +348,7 @@ def metrics(attempt: dict) -> dict:
         _require(_int(size, limit) and type(attempt[key]) is list and len(attempt[key]) == size)
     calls, models, tools, waits = (attempt[k] for k in _SERIES)
     turns = _callbacks(models, waits, calls, elapsed)
-    _operations(attempt, turns)
+    scope = _operations(attempt, turns)
     sent = [m["transport"] for m in models if m["transport"] and m["transport"]["sent"]]
     usage = [s for s in sent if s["input_tokens"] is not None]
     cache = [s for s in usage if s["cached_tokens"] is not None]
@@ -333,6 +357,7 @@ def metrics(attempt: dict) -> dict:
     basis = sum(s["input_tokens"] for s in cache) if cache else None
     return {
         "turns": len(turns), "callbacks": len(models), "sends": len(sent), "retries": len(models) - len(turns),
+        **({"scope": scope} if scope else {}),
         "tools": len(tools), "reused": sum(t["reused"] for t in tools), "gaps": sum(t["gap"] is not None for t in tools),
         "repair_turns": len({m["turn"] for m in models if m["transport"] and m["transport"]["repair"]}),
         "execution_ns": elapsed, "callback_ns": _union(models), "model_ns": _union(sent),

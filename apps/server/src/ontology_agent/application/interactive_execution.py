@@ -668,7 +668,7 @@ class Investigation:
         """每项最多追加一条反馈。只投影本项状态和缺口，不能把上一条或整份反馈交给观测端。"""
         with observing_tool(self.sets.access, name) as activity:
             before = len(self.feedback)
-            yield
+            yield activity
             if activity is not None:
                 if len(self.feedback) > before:
                     row = self.feedback[-1]
@@ -693,6 +693,8 @@ class Investigation:
             self._follow_up_intent = False
         # 预想的顺序只在本包有效。失败不占下轮编号，防止后项错误绑定到另一个结果。
         tentative, mapping = self._next, {}
+        # 诊断只跟踪同批失败的预占号。成功项重排后的实号和下轮同名引用都不能接续这条因果。
+        scope_slots: set[str] = set()
         for call in calls:
             if not self._permitted():
                 self.stop, self.done = "not_authorized", True
@@ -700,7 +702,7 @@ class Investigation:
             name = call.name
             if self._final and (len(calls) != 1 or name not in ("deliver", "clarify")):
                 break
-            with self._activity(name):
+            with self._activity(name) as activity:
                 if name == "request_follow_up":
                     # 声明不产生事实、结果占位或进展，单独重复声明不能再开启一轮。
                     if first_read and call.arguments == {}:
@@ -719,6 +721,8 @@ class Investigation:
                 failed_input = False
                 for key in ("source", "left", "right"):
                     if args.get(key) in mapping:
+                        if activity is not None and args[key] in scope_slots:
+                            activity.scope = "dependent"
                         args[key] = mapping[args[key]]
                         failed_input |= not args[key]
                 if name in ("deliver", "clarify"):
@@ -727,6 +731,8 @@ class Investigation:
                     # 同批失败的操作不占实际号。引用失败槽位仍须改选，其他结果可以带缺口交付。
                     if name == "deliver" and self._complete(args, mapping):
                         return
+                    if name == "deliver" and activity is not None and not scope_slots.isdisjoint(args["refs"]):
+                        activity.scope = "dependent"
                     self.feedback.append(dict(tool=name, status="invalid", gap="missing_source"))
                     continue
                 marker = (name, repr(sorted(args.items())))
@@ -785,6 +791,8 @@ class Investigation:
                         self.done, self.stop = True, "not_authorized"
                         return
                     self.feedback.append(self._error(name, args, reason))
+                    if activity is not None and activity.scope:
+                        scope_slots.add(slot)
                 except PermissionError:
                     self.done, self.stop = True, "not_authorized"
                     return

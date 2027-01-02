@@ -86,7 +86,10 @@ class Statement:
     group: str = ""
     supporting: bool = False
     priority: bool = False
-    limits: tuple[str, ...] = ()
+    # 汇总原因按核实过的来源和主体去重。同名规则、不同方向的关联不能互相覆盖。
+    limits: tuple[tuple[tuple, str], ...] = ()
+    # 名单已逐笔写明的规则缺项不再计入全局汇总，其他筛选条件仍保留各自的说明。
+    explained_limits: tuple[tuple, ...] = ()
     # 仅供同一断言去重，记录直答已点名的补充来源，不能据此增加建议归属。
     named_sources: tuple = ()
     # 单笔直答和正文共用核算时确认的计入笔数，不额外增加明细表列。
@@ -106,6 +109,8 @@ class Statement:
     detail_limit: str = ""
     # 正文已直接写入的表格字段。仅用于直答去重，不改变断言和原件的相等性。
     embedded_fields: tuple[tuple[str, str], ...] = field(default=(), compare=False)
+    # None 保留整体说明，空串表示本笔原句和展示值已经写明。其余说明按最终可见位置补入。
+    local_limit: str | None = field(default=None, compare=False)
 
     @property
     def limitation(self) -> str:
@@ -733,7 +738,7 @@ def _missing(report, fact, node, titles):
         basis = (*sources(report, parent, (key,), fact=fact), *titles.evidence(parent, row), proof)
         yield Statement(text, tuple(dict.fromkeys(basis)), "按来源记录核实关联。",
                         text if gap else "", subjects=(subject(parent, key),),
-                        limits=(f"{status}关联的{what}",) if gap else ())
+                        limits=((proof.origin, f"{status}关联的{what}"),) if gap else ())
 
 
 def _verdict(label, value):
@@ -780,7 +785,11 @@ def show_rule(report, fact, *, titles=None):
         inputs, outputs, answers, missing, times, fields = [], [], [], [], [], []
         # 时间差与布尔判断由同一已核规则产生。只给出一项会丢失差距或不足整单位的命中。
         chosen = set(item["outputs"]) if value.related else focus & item["outputs"].keys() or set(item["outputs"])
-        absent = {key for output in chosen for key in item["outputs"][output].get("missing", ())}
+        affected = frozenset(key for key in chosen if item["outputs"][key].get("missing"))
+        absent = frozenset(key for output in affected for key in item["outputs"][output]["missing"])
+        # 仅当缺项是本笔自己的属性，才能直接解释对应输出。关联最大值可能来自多笔共用的记录。
+        own = bool(absent) and all(rule["inputs"][k]["source"].get("property", "").partition(".")[0] == node.owner.name
+                                   for k in absent)
         missing_inputs = defaultdict(list)
         for key, cell in item["inputs"].items():
             spec = rule["inputs"][key]
@@ -813,6 +822,9 @@ def show_rule(report, fact, *, titles=None):
                 text = f"{v} {duration_unit(cell.get('unit', ''))}".strip()
             outputs.append((label, text))
             if key in chosen:
+                if own and key in affected:
+                    absent_labels = "、".join(rule["inputs"][k].get("label") or "判断时点" for k in cell["missing"])
+                    text = f"未核实（缺少{absent_labels}）"
                 fields.append((label, text))
                 sentence = _verdict(label, v) if not cell.get("unknown") else ""
                 answers.append(sentence or f"{label} {text}")
@@ -829,6 +841,7 @@ def show_rule(report, fact, *, titles=None):
         causes = tuple(reason + "、".join(labels) for reason, labels in missing_inputs.items()) or ("缺少判断依据",)
         cause = "，".join(causes)
         gap = f"{head} {cause}，未能核实{'、'.join(missing)}。" if missing else ""
+        limits = tuple(((proof.origin, affected, absent, i), label) for i, label in enumerate(causes)) if missing else ()
         # 关联比较核验过两个输出用同一对时点。整单位数为零也可能已超时，不能扔掉布尔判断。
         highlight = None
         if related := value.related:
@@ -843,7 +856,7 @@ def show_rule(report, fact, *, titles=None):
         basis = (*_basis(report, source, node, row), *titles.evidence(node, row), proof)
         yield Statement(text, tuple(dict.fromkeys(basis)), f"按发布规则“{name}”逐笔核对。", gap,
                         (target,), title=head, fields=tuple(fields + times), lead=text,
-                        limits=causes if missing else (), highlight=highlight)
+                        limits=limits, highlight=highlight, local_limit="" if own and missing else None)
     if not value.items:
         yield from show_set(report, source, titles=titles)
 
@@ -886,7 +899,7 @@ def show_selection(report, fact, *, titles=None):
     if chosen.attributes:
         start = next(n for n in chain(fact.result) if n.parent is node.parent)
         pending = {k: (label, items) for k, label, items in _pending_records(report, start, start.post_filters[-1])}
-    gaps = []
+    gaps, explained = [], []
     for status, keys in (("符合", chosen.matched), ("不符合", chosen.excluded), ("无法判断", chosen.unknown)):
         for key in keys:
             line = lines[key]
@@ -897,13 +910,14 @@ def show_selection(report, fact, *, titles=None):
                 gaps.append(f"{titles.name(node, rows[key])} 缺少{missing}，无法判断是否符合条件。")
             elif status == "无法判断":
                 gaps.append(line.gap or f"{titles.name(node, rows[key])} 缺少判断依据。")
+                explained.extend(origin for origin, _ in line.limits)
             proof.append(Record(titles.name(node, rows[key]), (("筛选结果", status),), answer,
                                 subject(node, key)))
     if not node.rows:
         proof.extend(item for line in show_set(report, _source(report, source), titles=titles) for item in line.evidence)
     gap = "".join(gaps)
     return Statement(text + "。" + gap, tuple(proof), "按发布的判断结果逐条筛选，缺证的记录单列。", gap,
-                     lead=lead)
+                     lead=lead, explained_limits=tuple(explained))
 
 
 def _balance(item, name):
@@ -1011,7 +1025,11 @@ def show_measure(report, fact, *, titles=None):
         if amounts:
             proof.append(Record(f"{title} · 核算", tuple(amounts), "按已发布的口径和同一笔原始明细核对。",
                                 (value.definition.ref, target)))
-        gap = f"{title}，{_gap(item, missing, False, False)}" if missing else ""
+        impact = _gap(item, missing, False, False) if missing else ""
+        gap = f"{title}，{impact}" if impact else ""
+        # 缺原值仍可定位到本笔。明细未查全、计入条件不明或涉及共同口径的缺项留在整体。
+        own = item.gaps and all(reason.partition(":")[0] in {"invalid_baseline", "invalid_amount"}
+                                for reason in item.gaps)
         text = "，".join((title, *(conclusion or inputs))) + "。" if conclusion or inputs else gap
         if conclusion and inputs:
             text += "，".join(inputs) + "。"
@@ -1024,6 +1042,6 @@ def show_measure(report, fact, *, titles=None):
             lead = sentence(title, (total, delta))
         yield Statement(text, tuple(proof), "。".join(formulas) or "只列明已核实的数值。", gap, (target,),
                         title=title, fields=(delta, total, baseline, *rest), lead=lead, highlight=delta,
-                        inclusion_note=inclusion_note)
+                        inclusion_note=inclusion_note, local_limit=impact if own and (conclusion or inputs) else None)
     if not value.evidence.items:
         yield from show_set(report, source, titles=titles)
